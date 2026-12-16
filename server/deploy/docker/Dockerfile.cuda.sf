@@ -1,0 +1,83 @@
+# MinerU2.5 文档解析服务 — CUDA 版镜像
+# 构建（在 server/ 目录）: docker build -f deploy/docker/Dockerfile.cuda.sf -t mineru-api:cuda .
+# 运行: docker run --gpus all -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cuda
+
+FROM mirrors.sangfor.com/golang:1.26-bookworm AS builder
+
+# 内网无法直连 proxy.golang.org / sum.golang.org，走内网 GOPROXY 并关闭校验和数据库
+# （go mod download / go build 仍按 go.sum 校验）
+ARG GOPROXY_URL=http://mirrors.sangfor.com/goproxy
+ENV GOPROXY=${GOPROXY_URL},direct \
+    GOSUMDB=off
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+
+# CUDA 预编译共享库。yzma v1.30.0 对应 llama-cpp-builder v0.7.0。
+# 内网无法直连 github.com（`yzma install` 会拉 GitHub Release），改从内网 GitHub 代理下载，
+# 解包时去掉顶层目录后平铺到 /src/lib，效果等同于 `yzma install --lib /src/lib`。
+ARG LLAMA_RELEASE=v0.7.0
+ARG GITHUB_PROXY=http://mirrors.sangfor.com/nexus/repository/github
+ARG CUDA_VARIANT=cuda-13
+ARG TARGETARCH=arm64
+RUN set -eu; \
+    case "${TARGETARCH}" in arm64) arch=arm64 ;; *) arch=x64 ;; esac; \
+    case "${CUDA_VARIANT}" in cuda-12|cuda) cuda=cuda ;; *) cuda=cuda-13 ;; esac; \
+    asset="llama-${LLAMA_RELEASE}-bin-ubuntu-${cuda}-${arch}.tar.gz"; \
+    echo "downloading ${asset}"; \
+    mkdir -p /src/lib; \
+    curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o /tmp/llama.tar.gz \
+      "${GITHUB_PROXY}/hybridgroup/llama-cpp-builder/releases/download/${LLAMA_RELEASE}/${asset}"; \
+    tar -xzf /tmp/llama.tar.gz -C /src/lib --strip-components=1; \
+    rm -f /tmp/llama.tar.gz; \
+    test -f /src/lib/libllama.so \
+ && test -f /src/lib/libggml-cuda.so \
+ && test -f /src/lib/libmtmd.so
+
+RUN CGO_ENABLED=0 go build -tags llamacpp -o /out/mineru-api ./cmd/mineru-api \
+ && CGO_ENABLED=0 go build -tags llamacpp -o /out/parse-cli ./cmd/parse-cli
+
+# FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
+FROM mirrors.sangfor.com/nvidia/cuda:13.0.1-runtime-ubuntu24.04
+
+# 镜像内置的源是 ports.ubuntu.com（arm64）+ developer.download.nvidia.com，内网均不可达；
+# 清掉后统一换成内网镜像源（运行时不需要 CUDA 源，CUDA runtime 库已随基础镜像提供）
+ARG TARGETARCH=arm64
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      arm64) repo=ubuntu-ports ;; \
+      *)     repo=ubuntu ;; \
+    esac; \
+    rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; \
+    printf '%s\n' \
+      "deb http://mirrors.sangfor.com/${repo} noble main restricted universe multiverse" \
+      "deb http://mirrors.sangfor.com/${repo} noble-updates main restricted universe multiverse" \
+      "deb http://mirrors.sangfor.com/${repo} noble-backports main restricted universe multiverse" \
+      "deb http://mirrors.sangfor.com/${repo} noble-security main restricted universe multiverse" \
+      > /etc/apt/sources.list; \
+    apt-get update && apt-get install -y --no-install-recommends \
+      libstdc++6 libgomp1 ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /out/mineru-api /out/parse-cli ./
+COPY --from=builder /src/lib /opt/llama/lib
+COPY scripts/smoke-test.sh ./scripts/
+COPY testdata ./testdata
+
+ENV MU_SERVER_PORT=8080 \
+    MU_MODEL_BACKEND=yzma \
+    MU_MODEL_LIB_DIR=/opt/llama/lib \
+    YZMA_LIB=/opt/llama/lib \
+    MU_MODEL_PATH=/models/MinerU2.5-Pro-2604-1.2B.Q8_0.gguf \
+    MU_MODEL_MMPROJ=/models/MinerU2.5-Pro-2604-1.2B.mmproj-Q8_0.gguf \
+    MU_MODEL_NGL=99 \
+    MU_MODEL_THREADS=4
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s \
+  CMD curl -fsS http://localhost:8080/health || exit 1
+
+ENTRYPOINT ["./mineru-api"]

@@ -1,0 +1,46 @@
+# MinerU2.5 文档解析服务 — CUDA 版镜像
+# 构建（在 server/ 目录）: docker build -f deploy/docker/Dockerfile.cuda -t mineru-api:cuda .
+# 运行: docker run --gpus all -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cuda
+
+FROM golang:1.26-bookworm AS builder
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+
+# CUDA 12 预编译共享库（如需 CUDA 13 改 --processor cuda-13）
+ARG YZMA_VERSION=v1.30.0
+ARG CUDA_VARIANT=cuda-12
+RUN go run github.com/hybridgroup/yzma@${YZMA_VERSION} install \
+      --lib /src/lib --processor ${CUDA_VARIANT} --os bookworm
+
+RUN CGO_ENABLED=0 go build -tags llamacpp -o /out/mineru-api ./cmd/mineru-api \
+ && CGO_ENABLED=0 go build -tags llamacpp -o /out/parse-cli ./cmd/parse-cli
+
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libstdc++6 libgomp1 ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /out/mineru-api /out/parse-cli ./
+COPY --from=builder /src/lib /opt/llama/lib
+COPY scripts/smoke-test.sh ./scripts/
+COPY testdata ./testdata
+
+ENV MU_SERVER_PORT=8080 \
+    MU_MODEL_BACKEND=yzma \
+    MU_MODEL_LIB_DIR=/opt/llama/lib \
+    YZMA_LIB=/opt/llama/lib \
+    MU_MODEL_PATH=/models/MinerU2.5-Pro-2604-1.2B.Q8_0.gguf \
+    MU_MODEL_MMPROJ=/models/MinerU2.5-Pro-2604-1.2B.mmproj-Q8_0.gguf \
+    MU_MODEL_NGL=99 \
+    MU_MODEL_THREADS=4
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s \
+  CMD curl -fsS http://localhost:8080/health || exit 1
+
+ENTRYPOINT ["./mineru-api"]

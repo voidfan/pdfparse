@@ -1,0 +1,42 @@
+# MinerU2.5 文档解析服务 compose（CPU / CUDA 两个 profile）
+# 用法（在 server/deploy/docker/ 目录）:
+#   docker compose --profile cpu up --build
+#   docker compose --profile cuda up --build
+# 模型目录默认 ../../../model（即 mineruAll/model），可用 MINERU_MODEL_DIR 覆盖。
+
+services:
+  api-cpu:
+    profiles: ["cpu"]
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.cpu
+    image: mineru-api:cpu
+    ports:
+      - "8080:8080"
+    volumes:
+      - ${MINERU_MODEL_DIR:-../../../model}:/models:ro
+    environment:
+      MU_MODEL_NGL: "0"
+      MU_MODEL_THREADS: "${MU_MODEL_THREADS:-4}"
+    restart: unless-stopped
+
+  api-cuda:
+    profiles: ["cuda"]
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.cuda
+    image: mineru-api:cuda
+    ports:
+      - "8080:8080"
+    volumes:
+      - ${MINERU_MODEL_DIR:-../../../model}:/models:ro
+    environment:
+      MU_MODEL_NGL: "99"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped

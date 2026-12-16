@@ -1,0 +1,96 @@
+# mineru-api 配置示例。
+# 所有键均可用 MU_* 环境变量覆盖（env 优先），如 MU_SERVER_PORT=9090。
+# 也可用 MU_CONFIG=/path/to/config.yaml 指定本文件路径。
+
+server:
+  port: 8080
+  read_timeout: 10m           # 请求体上传超时（200MiB 文件不能用 30s）
+  read_header_timeout: 10s
+  idle_timeout: 120s
+  shutdown_timeout: 60s
+  janitor_interval: 10m     # 过期文件/任务清理周期
+  max_upload_mb: 200          # 单文件上限（MinerU 默认 200 MiB）
+  wait_max_pages: 3           # 兼容保留（V1 API 使用 wait_timeout）
+  max_files_per_job: 100      # 单任务文件数上限
+  max_concurrent_jobs: 1      # 同时运行的解析任务数
+  max_queued_jobs: 100        # 排队+运行上限；满时返回 429
+  job_timeout: 60m            # 单任务执行超时（任务真正开始运行后计时）
+  queue_timeout: 2h          # 单任务排队超时（与执行超时分开；大批量导入时调大）
+  file_retention_hours: 24    # 文件/任务保留时长
+  allow_http_source: false    # url 源默认只允许 https
+  allow_local_source: false   # local 源默认关闭
+
+# API 层限额、超时与兼容行为（均为可调参数，代码中没有硬编码）。
+api:
+  max_json_body_mb: 256               # JSON 请求体上限
+  max_inline_mb: 1                    # inline 源解码后上限
+  max_pages_per_file: 1000            # 解析前强制限制选中页数（page_range 子集也受此限制）
+  default_wait_timeout: 300s          # 同步 /v1/file_parse 默认等待
+  max_wait_timeout: 3600s             # wait_timeout 允许的最大值
+  legacy_wait_timeout: 0s             # 3.x /file_parse 等待上限；0=一直等待到完成
+  legacy_max_page_id: 99999           # 3.x start_page_id/end_page_id 上限（0 起）
+  legacy_backend: vlm-llama-cpp       # 3.x 响应中的 backend 字段
+  max_form_field_bytes: 65536         # 3.x multipart 单个标量字段上限
+  upload_ttl: 1h                      # 上传会话默认有效期
+  max_upload_ttl: 720h                # 上传会话最大有效期
+  url_fetch_timeout: 60s              # url 源下载超时
+  file_list_default_limit: 100        # GET /files 默认分页大小
+  file_list_max_limit: 1000           # GET /files 最大分页大小
+  job_list_default_limit: 20          # GET /parse/jobs 默认分页大小
+  job_list_max_limit: 100             # GET /parse/jobs 最大分页大小
+
+model:
+  backend: mock              # mock(开发/联调) | yzma(真实推理，需 -tags llamacpp 构建)
+  path: /models/MinerU2.5-Pro-2604-1.2B.Q8_0.gguf
+  mmproj: /models/MinerU2.5-Pro-2604-1.2B.mmproj-Q8_0.gguf
+  lib_dir: ""                # llama.cpp 共享库目录（留空则按 yzma 默认搜索路径）
+  ngl: 0                     # GPU offload 层数：CPU=0，CUDA/Metal=99
+  threads: 4
+  ctx_size: 16384            # 均分给 n_batch_slots 条序列（16384/4 = 每请求 4096 prompt+生成长度）
+  max_tokens: 8192
+  temp: 0.0
+  n_ubatch: 2048             # 物理批大小（默认 2048：整张版面图 ~1.4k vision token 一次前填）
+  flash_attn: auto           # auto | on | off
+  n_batch_slots: 4           # 多序列合批槽位（llama n_seq_max）；1 = 关闭合批，退回逐请求解码
+  kv_unified: false          # 所有序列共用一块 KV（llama kv_unified）；合批预算按每序列独占计算，保持 false
+  rescue: true               # 主上下文放不下的请求（超过 ctx_size/n_batch_slots）：懒创建 n_seq_max=1 的救援上下文独占重跑一次，保住内容
+  rescue_ctx: 0              # 救援上下文 n_ctx；0 = 与 ctx_size 相同（内存紧张可调小或关掉 rescue）
+  llama_log: false           # 打开 llama.cpp 自身日志（排查 KV 分配失败时临时设为 true）
+
+inference:
+  concurrency: 4             # 在途识别数；yzma 后端会自动收敛到 n_batch_slots
+  per_page_timeout: 300s
+  max_pixels: 1073296        # 1036*1036，Qwen2.5-VL 视觉输入预算
+  prompt_reserve: 2048       # ctx_size 中预留给 prompt/vision token 的余量
+  max_input_pixels: 50000000 # 输入图像解码像素上限（防解压炸弹）
+  max_image_dimension: 30000 # 输入图像单边像素上限
+  pdf_instance_timeout: 30s  # 获取 PDFium WASM 实例的超时
+  pdf_pool_min_idle: 1       # PDFium WASM 池参数
+  pdf_pool_max_idle: 2
+  pdf_pool_max_total: 2
+
+pipeline:
+  render_prefetch: 2         # PDF 渲染领先推理的页数
+  run_concurrency: 2         # 同时在跑的任务数上限（渲染池容量对齐）
+  page_concurrency: 4        # 同一任务内并发处理的页数（next 页布局与当前页识别重叠）
+
+  # MinerU 版面处理参数（默认值与 mineru-vl-utils / docvortex 对齐）
+  two_stage: true            # 两阶段：Layout Detection → 区域裁剪识别；false=整页单阶段
+  render_dpi: 200            # PDF 渲染 DPI（scale = dpi/72）
+  render_max_edge: 3500      # 渲染图像长边上限（px），超出则改用该值/长边
+  layout_image_size: 1036    # 布局检测输入边长（直接缩放，忽略长宽比）
+  min_image_edge: 28         # 区域裁剪图短边下限，不足则等比放大
+  max_image_edge_ratio: 50   # 区域裁剪图最大长宽比，超出则居中白边填充
+  image_analysis: true       # 开启 image/chart 的 "Image Analysis:"（输出图表 <details> 数据表）
+  image_analysis_images: false # 普通 image 块是否也做图像分析；默认 false，只分析 chart（避免装饰照片幻觉）
+  include_chart_details: false # 图表 <details> 是否进入 markdown；false 时仍保留在 structured_content/middle_json
+  image_analysis_min_edge: 0 # 图表裁剪短边下限；0=沿用 min_image_edge，放大可改善小图表的刻度识别（代价：变慢）
+  image_analysis_margin: 0   # 图表裁剪外扩比例（0.02≈四周各扩 2%），兜住被版面框裁掉的坐标轴/图例
+  layout_dedup_iou: 0.9      # 同类型布局框 IoU 去重阈值
+  internal_block_ratio: 0.9  # 被表格覆盖比例达此阈值的 text/equation 块剔除
+  image_analysis_min_block_size: 0.1  # 图像分析最小块短边（归一化）
+  image_analysis_min_block_area: 0.01 # 图像分析最小块面积（归一化）
+
+log:
+  level: info                # debug | info | warn | error
+  format: text               # text | json

@@ -1,0 +1,66 @@
+## 实测结果
+服务当前正在运行：http://127.0.0.1:8080，/health 返回 200。
+llama.cpp 日志确认 所有层 dev = MTL0、ggml_metal_init: found device: Apple M4，KV 192 MiB + compute buffer 1231 MiB。
+用生成的测试页做过端到端解析：7 秒/页，标题、正文、表格均正确输出为 Markdown。
+doctor 显示库和二进制均为 arm64，Go 1.26.10，模型路径解析正常。
+首次运行需要下载约 12 MB 的 Metal 共享库；本机已经下载完成，后续 up 会直接复用。
+
+1. 最简：MinerU 3.x 兼容接口（推荐先试这个）
+
+cd /path/to/a.pdf所在目录
+
+curl -sS -X POST http://127.0.0.1:8080/file_parse \
+  -F "return_md=true" \
+  -F "files=@a.pdf" \
+  -o a-result.json \
+  -w 'HTTP %{http_code}, 耗时 %{time_total}s\n'
+取出 Markdown（结果键是去掉扩展名的文件名）：
+
+
+python3 -c "import json; d=json.load(open('a-result.json')); print(d['results']['a']['md_content'])"
+# 有 jq 的话：
+jq -r '.results.a.md_content' a-result.json
+2. 同时要 middle_json / 指定页码
+
+curl -sS -X POST http://127.0.0.1:8080/file_parse \
+  -F "return_md=true" \
+  -F "return_middle_json=true" \
+  -F "start_page_id=0" \
+  -F "end_page_id=2" \
+  -F "files=@a.pdf" \
+  -o a-pages.json \
+  -w 'HTTP %{http_code}, 耗时 %{time_total}s\n'
+页码从 0 开始、双闭区间；end_page_id=99999 表示到最后一页。
+
+3. 直接要 ZIP（full.md + middle.json + images/）
+
+curl -sS -X POST http://127.0.0.1:8080/file_parse \
+  -F "response_format_zip=true" \
+  -F "files=@a.pdf" \
+  -o a.zip \
+  -w 'HTTP %{http_code}, 耗时 %{time_total}s\n'
+
+unzip -o a.zip -d a_out && ls -R a_out
+4. 新版 V1 接口（同步等待，返回 JSON 信封）
+
+curl -sS -X POST "http://127.0.0.1:8080/v1/file_parse?response_format=json&wait_timeout=600&output_formats=markdown" \
+  -F "files=@a.pdf" \
+  -o a-v1.json \
+  -w 'HTTP %{http_code}, 耗时 %{time_total}s\n'
+取出结果：
+
+
+python3 -c "import json; d=json.load(open('a-v1.json')); print(d['files'][0]['content']['markdown'])"
+需要 middle JSON 时加 &output_formats=middle_json；要 zip 用 response_format=zip&output_formats=zip。
+
+说明
+多个文件：重复 -F "files=@b.pdf"。
+单文件上限 200 MiB；PDF 很长时把 wait_timeout 调大（最大 3600 秒）。旧版 /file_parse 默认一直等到完成。
+想看错误详情就用 -i 或去掉 -o 直接看响应体，例如：
+
+curl -i -X POST http://127.0.0.1:8080/file_parse -F "files=@a.pdf"
+先确认服务健康：curl -i http://127.0.0.1:8080/health，期望 200。
+
+
+## attention
+默认跳过普通 image 块的图像分析后，截图/照片里的文字不会再被提取，只保留图注和图片引用；如果某些知识库依赖截图文字，可以设置 MU_PIPELINE_IMAGE_ANALYSIS_IMAGES=true 恢复
