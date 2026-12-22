@@ -1,8 +1,8 @@
-// Package pdf 把 PDF 文档渲染为页图像。
+// Package pdf renders PDF documents into page images.
 //
-// 默认优先使用平台原生渲染器（macOS 的 CoreGraphics），因为 PDFium 的
-// WebAssembly 构建没有系统字体回退：未嵌入中文字体的 PDF 会把中文渲染成
-// 空白。其他平台（以及显式强制时）使用 go-pdfium WASM。
+// By default it prefers the platform-native renderer (CoreGraphics on macOS),
+// because PDFium's WebAssembly build has no system font fallback: a PDF without
+// embedded CJK fonts would render Chinese as blank. Other platforms (and when explicitly forced) use go-pdfium WASM.
 package pdf
 
 import (
@@ -22,32 +22,32 @@ import (
 	"github.com/klippa-app/go-pdfium/webassembly"
 )
 
-// Renderer 打开 PDF 文档。
+// Renderer opens PDF documents.
 type Renderer interface {
 	Open(ctx context.Context, data []byte) (Doc, error)
-	// Close 释放底层 WASM 池。
+	// Close releases the underlying WASM pool.
 	Close() error
 }
 
-// Doc 是已打开的 PDF 文档。非并发安全：一个 Doc 同一时刻只允许一个渲染调用。
+// Doc is an opened PDF document. Not concurrency-safe: a Doc allows only one render call at a time.
 type Doc interface {
 	PageCount() int
-	// PageSize 返回第 i 页的原始尺寸（单位：pt，1pt = 1/72 inch）。
+	// PageSize returns the original size of page i (unit: pt, 1pt = 1/72 inch).
 	PageSize(i int) (width, height float64, err error)
-	// RenderPage 把第 i 页（0 起）渲染为图像，宽高不超过 maxW/maxH。
+	// RenderPage renders page i (0-based) to an image with width/height not exceeding maxW/maxH.
 	RenderPage(ctx context.Context, i int, maxW, maxH int) (image.Image, error)
 	Close() error
 }
 
-// Options 是 PDFium WASM 池参数；零值使用兜底默认。
+// Options are PDFium WASM pool params; zero values use fallback defaults.
 type Options struct {
-	InstanceTimeout time.Duration // 获取实例的超时
+	InstanceTimeout time.Duration // Timeout for acquiring an instance
 	MinIdle         int
 	MaxIdle         int
 	MaxTotal        int
 }
 
-// errPlatformUnsupported 表示当前平台没有原生渲染器，调用方应回退到 PDFium。
+// errPlatformUnsupported means the current platform has no native renderer; callers should fall back to PDFium.
 var errPlatformUnsupported = errors.New("pdf: native renderer not available on this platform")
 
 type wasmRenderer struct {
@@ -55,14 +55,14 @@ type wasmRenderer struct {
 	instanceTimeout time.Duration
 }
 
-// NewRenderer 选择当前平台最合适的渲染器。
+// NewRenderer selects the most suitable renderer for the current platform.
 //
-// macOS 优先 CoreGraphics：PDFium 的 WASM 构建无法加载系统字体
-// （go-pdfium 未实现 fpdf_sysfontinfo），未嵌入中文字体的 PDF 会把中文
-// 渲染成空白；CoreGraphics 使用系统字体回退，能正确渲染这类文档。
-// 其他平台（以及初始化失败时）回退到 PDFium WASM。
+// macOS prefers CoreGraphics: PDFium's WASM build cannot load system fonts
+// (go-pdfium does not implement fpdf_sysfontinfo), so a PDF without embedded
+// CJK fonts renders Chinese as blank; CoreGraphics uses system font fallback
+// and renders such documents correctly. Other platforms (and when initialization fails) fall back to PDFium WASM.
 //
-// 可通过 MINERU_PDF_RENDERER=pdfium|coregraphics 强制选择。
+// You can force the choice with MINERU_PDF_RENDERER=pdfium|coregraphics.
 func NewRenderer(opts Options) (Renderer, error) {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("MINERU_PDF_RENDERER"))) {
 	case "pdfium", "wasm":
@@ -78,7 +78,7 @@ func NewRenderer(opts Options) (Renderer, error) {
 	return newPDFiumRenderer(opts)
 }
 
-// newPDFiumRenderer 初始化 PDFium WASM 池（wazero，进程内运行）。
+// newPDFiumRenderer initializes the PDFium WASM pool (wazero, in-process).
 func newPDFiumRenderer(opts Options) (Renderer, error) {
 	if opts.InstanceTimeout <= 0 {
 		opts.InstanceTimeout = 30 * time.Second
@@ -185,14 +185,14 @@ func (d *wasmDoc) RenderPage(ctx context.Context, i int, maxW, maxH int) (image.
 		return nil, fmt.Errorf("pdf: invalid page size %vx%v", size.Width, size.Height)
 	}
 
-	// 目标尺寸由调用方按 MinerU 规则（DPI/72，长边上限）计算后传入，
-	// 这里只做等比适配，不再额外限制放大倍数。
+	// The target size is computed by the caller per MinerU rules (DPI/72, long-edge cap)
+	// and passed in; here we only fit proportionally, with no extra scale cap.
 	scale := math.Min(float64(maxW)/size.Width, float64(maxH)/size.Height)
 	w := max(1, int(math.Round(size.Width*scale)))
 	h := max(1, int(math.Round(size.Height*scale)))
 
 	bitmap, err := d.instance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{
-		Width: w, Height: h, Alpha: 0, // 0=不透明，格式 BGRA、stride=4w
+		Width: w, Height: h, Alpha: 0, // 0=opaque, format BGRA, stride=4w
 	})
 	if err != nil {
 		return nil, fmt.Errorf("pdf: create bitmap: %w", err)
@@ -201,7 +201,7 @@ func (d *wasmDoc) RenderPage(ctx context.Context, i int, maxW, maxH int) (image.
 
 	if _, err := d.instance.FPDFBitmap_FillRect(&requests.FPDFBitmap_FillRect{
 		Bitmap: bitmap.Bitmap, Left: 0, Top: 0, Width: w, Height: h,
-		Color: 0xFFFFFFFF, // 白底
+		Color: 0xFFFFFFFF, // white background
 	}); err != nil {
 		return nil, fmt.Errorf("pdf: fill background: %w", err)
 	}
@@ -243,7 +243,7 @@ func (d *wasmDoc) Close() error {
 	}
 	d.closed = true
 	_, err := d.instance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: d.doc})
-	instErr := d.instance.Close() // 归还池
+	instErr := d.instance.Close() // return to pool
 	if err != nil {
 		return fmt.Errorf("pdf: close document: %w", err)
 	}

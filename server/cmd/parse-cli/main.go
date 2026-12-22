@@ -1,10 +1,10 @@
-// Command parse-cli 单机解析 PDF/图片为 markdown + 结构化 JSON。
-// 用于目标机联调（真实模型）与本地全链路验证（mock 后端）。
+// Command parse-cli parses a PDF/image into markdown + structured JSON on a single machine.
+// Used for integration testing on the target machine (real model) and local end-to-end validation (mock backend).
 //
-// 示例：
+// Examples:
 //
-//	parse-cli -input doc.pdf -out outdir                    # mock（默认）
-//	parse-cli -input page.png -backend mock                 # 结果打印到 stdout
+//	parse-cli -input doc.pdf -out outdir                    # mock (default)
+//	parse-cli -input page.png -backend mock                 # print result to stdout
 //	parse-cli -input doc.pdf -backend yzma \
 //	  -model /models/MinerU2.5-Pro-2604-1.2B.Q8_0.gguf \
 //	  -mmproj /models/MinerU2.5-Pro-2604-1.2B.mmproj-Q8_0.gguf
@@ -40,12 +40,12 @@ func main() {
 func run(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("parse-cli", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	configPath := fs.String("config", "", "YAML 配置文件路径")
-	input := fs.String("input", "", "输入文件路径（PDF/PNG/JPEG/GIF/WEBP）")
-	outDir := fs.String("out", "", "输出目录（result.json + 每页 .md + full.md）；留空打印到 stdout")
-	backend := fs.String("backend", "", "覆盖配置 model.backend（mock|yzma）")
-	model := fs.String("model", "", "覆盖配置 model.path")
-	mmproj := fs.String("mmproj", "", "覆盖配置 model.mmproj")
+	configPath := fs.String("config", "", "path to YAML config file")
+	input := fs.String("input", "", "input file path (PDF/PNG/JPEG/GIF/WEBP)")
+	outDir := fs.String("out", "", "output directory (result.json + per-page .md + full.md); empty prints to stdout")
+	backend := fs.String("backend", "", "override config model.backend (mock|yzma)")
+	model := fs.String("model", "", "override config model.path")
+	mmproj := fs.String("mmproj", "", "override config model.mmproj")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	defer be.Close()
 
-	// PDF 才需要渲染器（WASM 池初始化较慢，图片输入跳过）
+	// Only PDFs need a renderer (WASM pool init is slow; image input skips it)
 	var renderer pipeline.Renderer
 	if bytes.HasPrefix(data, []byte("%PDF")) {
 		r, err := pdf.NewRenderer(adapters.PDFOptions(cfg))

@@ -48,7 +48,7 @@ func TestMockRecognizeDeterministic(t *testing.T) {
 	if got1 != got2 {
 		t.Errorf("mock not deterministic:\n%q\nvs\n%q", got1, got2)
 	}
-	// 输出应像 markdown 且包含任务与尺寸线索
+	// The output should look like markdown and carry task and size hints
 	if !strings.Contains(got1, "#") {
 		t.Errorf("mock output has no markdown heading: %q", got1)
 	}

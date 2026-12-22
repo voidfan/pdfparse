@@ -1,6 +1,6 @@
-# MinerU2.5 文档解析服务 — CPU 版镜像
-# 构建（在 server/ 目录）: docker build -f deploy/docker/Dockerfile.cpu -t mineru-api:cpu .
-# 运行: docker run -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cpu
+# MinerU2.5 document parsing service — CPU image
+# Build (from the server/ directory): docker build -f deploy/docker/Dockerfile.cpu -t mineru-api:cpu .
+# Run: docker run -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cpu
 
 FROM golang:1.26-bookworm AS builder
 
@@ -9,10 +9,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
-# yzma CLI 下载与本模块 pin 版本匹配的 llama.cpp 预编译共享库（CPU）
-ARG YZMA_VERSION=v1.30.0
+# yzma CLI downloads prebuilt llama.cpp shared libraries matching this module's pinned version (CPU)
+# Note: yzma v1.35 bookworm assets are arm64-only; x86 hosts must use --os trixie or build from source
+ARG YZMA_VERSION=v1.35.0
+ARG LLAMA_UPSTREAM=b12977
 RUN go run github.com/hybridgroup/yzma@${YZMA_VERSION} install \
-      --lib /src/lib --processor cpu --os bookworm
+      --lib /src/lib --processor cpu --os bookworm --version ${LLAMA_UPSTREAM}
 
 RUN CGO_ENABLED=0 go build -tags llamacpp -o /out/mineru-api ./cmd/mineru-api \
  && CGO_ENABLED=0 go build -tags llamacpp -o /out/parse-cli ./cmd/parse-cli
@@ -29,7 +31,7 @@ COPY --from=builder /src/lib /opt/llama/lib
 COPY scripts/smoke-test.sh ./scripts/
 COPY testdata ./testdata
 
-# 模型不打进镜像：docker run -v <repo>/model:/models:ro
+# Models are not baked into the image: docker run -v <repo>/model:/models:ro
 ENV MU_SERVER_PORT=8080 \
     MU_MODEL_BACKEND=yzma \
     MU_MODEL_LIB_DIR=/opt/llama/lib \

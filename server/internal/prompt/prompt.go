@@ -1,14 +1,15 @@
-// Package prompt 定义 MinerU2.5 的官方任务提示词与 Qwen2-VL chat 模板拼接。
+// Package prompt defines MinerU2.5's official task prompts and Qwen2-VL chat template
+// assembly.
 //
-// 提示词逐字对齐 MinerU 上游（opendatalab/mineru-vl-utils，
-// MinerUClient.DEFAULT_PROMPTS）：每个任务串都以换行开头，紧跟在
-// <|vision_end|> 之后。布局检测输出记号流（<|box_start|>…），
-// 其余任务输出 markdown / OTSL / LaTeX。
+// The prompts match the MinerU upstream verbatim (opendatalab/mineru-vl-utils,
+// MinerUClient.DEFAULT_PROMPTS): each task string begins with a newline, immediately after
+// <|vision_end|>. Layout detection outputs a token stream (<|box_start|>…), while the other
+// tasks output markdown / OTSL / LaTeX.
 package prompt
 
 import "fmt"
 
-// Qwen2-VL 特殊 token。
+// Qwen2-VL special tokens.
 const (
 	ImStart     = "<|im_start|>"
 	ImEnd       = "<|im_end|>"
@@ -17,11 +18,12 @@ const (
 	ImagePad    = "<|image_pad|>"
 )
 
-// DefaultImagePad 是单图占位 token；BuildQwen2VLChat 会将其包裹为
-// <|vision_start|>…<|vision_end|>，mtmd 后端再按视觉编码结果展开为 n 个。
+// DefaultImagePad is the single-image placeholder token; BuildQwen2VLChat wraps it as
+// <|vision_start|>…<|vision_end|>, and the mtmd backend then expands it into n tokens
+// according to the vision encoding result.
 const DefaultImagePad = ImagePad
 
-// Task 表示一次 VLM 推理的任务类型。
+// Task represents the task type of a single VLM inference.
 type Task int
 
 const (
@@ -32,8 +34,8 @@ const (
 	ImageAnalysis
 )
 
-// String 返回 MinerU 官方 prompt 文本（含前导换行，与上游一致）；
-// 未知任务返回空串。
+// String returns the official MinerU prompt text (with a leading newline, matching
+// upstream); an unknown task returns an empty string.
 func (t Task) String() string {
 	switch t {
 	case TextRecognition:
@@ -51,13 +53,13 @@ func (t Task) String() string {
 	}
 }
 
-// Valid 报告 t 是否为已知任务。
+// Valid reports whether t is a known task.
 func (t Task) Valid() bool { return t.String() != "" }
 
-// BuildQwen2VLChat 按 Qwen2-VL chat 模板拼接单图推理 prompt。
-// imagePad 是视觉占位 token（通常传 DefaultImagePad），函数负责包裹
-// <|vision_start|>…<|vision_end|>；llama.cpp mtmd 会把 <|image_pad|>
-// 按视觉编码结果展开为 n 个。
+// BuildQwen2VLChat assembles a single-image inference prompt using the Qwen2-VL chat
+// template. imagePad is the vision placeholder token (usually DefaultImagePad); the function
+// wraps it as <|vision_start|>…<|vision_end|>, and llama.cpp mtmd expands <|image_pad|> into
+// n tokens according to the vision encoding result.
 func BuildQwen2VLChat(imagePad string, t Task) (string, error) {
 	if !t.Valid() {
 		return "", fmt.Errorf("prompt: unknown task %d", int(t))

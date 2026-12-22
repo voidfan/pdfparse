@@ -31,7 +31,7 @@ func TestGetReturnsCopy(t *testing.T) {
 	if !ok {
 		t.Fatal("Get() not found")
 	}
-	got.Status = StatusSucceeded // 修改副本
+	got.Status = StatusSucceeded // modify the copy
 	again, _ := m.Get(j.ID)
 	if again.Status != StatusQueued {
 		t.Errorf("store mutated via returned copy: %s", again.Status)
@@ -106,7 +106,7 @@ func TestCancelQueuedJobCancelsContext(t *testing.T) {
 	if got.Status != StatusCanceled {
 		t.Errorf("status = %s, want canceled", got.Status)
 	}
-	// 重复取消返回 false
+	// repeated cancel returns false
 	if m.Cancel(j.ID) {
 		t.Error("second Cancel() = true, want false")
 	}
@@ -163,7 +163,7 @@ func TestCancelAfterFinishIsNoop(t *testing.T) {
 	}
 }
 
-// Store 接口存在且 MemoryStore 实现它。
+// the Store interface exists and MemoryStore implements it.
 var _ Store = (*MemoryStore)(nil)
 
 // ---- final-review fixes: I3 CancelAll, I6 TTL cleanup ----
@@ -206,11 +206,11 @@ func TestCleanupRemovesOldTerminalJobsOnly(t *testing.T) {
 	_ = m.MarkRunning(fresh.ID)
 	_ = m.Fail(fresh.ID, "internal", "boom")
 
-	// retention=1h：刚结束的都保留
+	// retention=1h: everything just finished is kept
 	if n := m.Cleanup(time.Hour, time.Now()); n != 0 {
 		t.Errorf("Cleanup(1h) removed %d, want 0", n)
 	}
-	// retention=0 + 未来时间：终态被清，活动任务保留
+	// retention=0 + future time: terminal jobs are cleaned, active jobs are kept
 	if n := m.Cleanup(0, time.Now().Add(time.Second)); n != 2 {
 		t.Errorf("Cleanup(0) removed %d, want 2", n)
 	}

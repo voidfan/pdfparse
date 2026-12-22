@@ -9,9 +9,9 @@ import (
 	"mineru/server/internal/result"
 )
 
-// ResultBlocks 把后处理后的版面块映射为对外 result.Block：
-// 真实归一化 bbox 被填充，表格保留 HTML、公式保留 LaTeX。
-// image/chart 即使没有识别内容，只要有图片素材也输出（Markdown 为图片引用）。
+// ResultBlocks maps post-processed layout blocks to the public result.Block:
+// the real normalized bbox is filled in; tables keep HTML and formulas keep LaTeX.
+// image/chart are emitted whenever there is an image asset, even without recognized content (Markdown is the image reference).
 func ResultBlocks(blocks []Block, pageIndex int) []result.Block {
 	out := make([]result.Block, 0, len(blocks))
 	for _, b := range blocks {
@@ -89,7 +89,7 @@ func marshalBBox(b [4]float64) json.RawMessage {
 
 var reHTMLTag = regexp.MustCompile(`<[^>]*>`)
 
-// htmlToText 提取表格 HTML 的纯文本（单元格以空格、行以换行分隔）。
+// htmlToText extracts plain text from table HTML (cells separated by spaces, rows by newlines).
 func htmlToText(s string) string {
 	s = strings.ReplaceAll(s, "</td>", " ")
 	s = strings.ReplaceAll(s, "</th>", " ")

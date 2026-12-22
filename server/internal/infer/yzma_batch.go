@@ -1,14 +1,17 @@
 //go:build llamacpp
 
-// yzma_batch.go — 多序列合批调度器。
+// yzma_batch.go — the multi-sequence batch scheduler.
 //
-// 单条 llama_decode 只解码一个 token 时，1.2B 模型的耗时几乎全花在权重读取上，
-// 算力是空闲的。这里把多个待识别请求（同一页的不同块，或不同页的请求）分配到
-// 不同序列：前填各自完成，之后每一步把所有活跃序列的下一个 token 打进同一个
-// llama_batch 一起解码，权重读取被多请求摊薄。
+// When a single llama_decode decodes only one token, a 1.2B model spends almost all of
+// its time reading weights while compute sits idle. So multiple recognition requests
+// (different blocks of the same page, or requests from different pages) are assigned to
+// different sequences: prefill is completed independently for each, then every step packs
+// the next token of all active sequences into the same llama_batch to decode together,
+// amortizing weight reads across requests.
 //
-// 约束：ctx_size 被均分为 slots 份，每条序列只能用到 perSeq；
-// 请求的 prompt 超过预算会被直接拒绝（而不是静默截断 prompt）。
+// Constraint: ctx_size is split evenly into slots, and each sequence can use only perSeq;
+// a request whose prompt exceeds the budget is rejected outright (rather than silently
+// truncating the prompt).
 package infer
 
 import (
@@ -24,28 +27,34 @@ import (
 	"mineru/server/internal/prompt"
 )
 
-// batchWindow 是调度器拿到首个请求后，再等多久以凑满一批（毫秒级，
-// 相对单次识别几百毫秒可以忽略）。
+// batchWindow is how long the scheduler waits after receiving the first request to fill
+// a batch (millisecond scale, negligible relative to the hundreds of milliseconds of a
+// single recognition).
 const batchWindow = 2 * time.Millisecond
 
-// maxSlotRestarts 是同一条序列在一次识别里因 KV 耗尽被重启的次数上限。
-// 整块清空后重新前填几乎总能恢复；连续失败说明是预算/配置问题，再试只是空转。
+// maxSlotRestarts is the upper bound on how many times one sequence may be restarted due
+// to KV exhaustion within a single recognition. Re-prefilling after a full clear almost
+// always recovers; repeated failures indicate a budget/configuration problem, and retrying
+// only spins idly.
 const maxSlotRestarts = 2
 
-// maxResidueClears 是「检测到 KV 残留后主动整块清空」的最大次数。只允许
-// 几次是为了防止检测口径不符时每个请求都触发一次清空（那样吞吐会塌）。
+// maxResidueClears is the maximum number of times to proactively clear the whole block
+// after detecting residual KV. Only a few are allowed to prevent a mismatched detection
+// threshold from triggering a clear on every request (which would collapse throughput).
 const maxResidueClears = 2
 
-// maxKVIsolations 是一次 KV 失败里最多摘掉几条序列：摘掉一条后原样重试，仍
-// 失败再摘下一条。上限很小，因为「整块 cache 真的满了」应该走清空重排，而不是
-// 把每条在途请求都推给救援上下文（救援是串行独占，每条都要从零重跑）。
+// maxKVIsolations is the maximum number of sequences to isolate in one KV failure: after
+// isolating one, retry as-is; if it still fails, isolate another. The cap is small because
+// a truly full cache should go through clear-and-requeue, not push every in-flight request
+// to the rescue context (rescue is serial and exclusive, re-running each from scratch).
 const maxKVIsolations = 2
 
 var errBackendClosed = errors.New("infer/yzma: backend closed")
 
-// kvSlotError 表示 llama 找不到足够的 KV cell（rc=1，NoKvSlot），可能出现在
-// 解码（llama_decode）或前填（mtmd helper eval）阶段。这类失败可以靠
-// 「清空整个 cache + 重新前填在途请求」恢复，不必让任务失败。
+// kvSlotError indicates llama cannot find enough KV cells (rc=1, NoKvSlot), possibly
+// during decode (llama_decode) or prefill (mtmd helper eval). Such failures can be
+// recovered by "clearing the whole cache + re-prefilling in-flight requests" without
+// failing the task.
 type kvSlotError struct {
 	stage string // decode | prefill
 	rc    int32
@@ -55,8 +64,9 @@ func (e kvSlotError) Error() string {
 	return fmt.Sprintf("infer/yzma: %s failed rc=%d", e.stage, e.rc)
 }
 
-// errHandedOff 表示请求已经交给救援上下文（或已按有损成功降级）—— 结果已经
-// 送出，调度器不要再回一次。
+// errHandedOff indicates the request has been handed off to the rescue context (or
+// degraded as a partial success) — the result has already been sent, so the scheduler
+// must not send another.
 var errHandedOff = errors.New("infer/yzma: request handed off")
 
 type batchReq struct {
@@ -66,18 +76,22 @@ type batchReq struct {
 	rgb  []byte
 	resp chan batchResp
 
-	// restarts 是该请求因 KV 耗尽被重启的次数，超过 maxSlotRestarts 就降级。
+	// restarts is how many times this request has been restarted due to KV exhaustion;
+	// exceeding maxSlotRestarts degrades it.
 	restarts int
-	// stuck 表示清空缓存后又在完全相同的位置（prompt + 已生成 token 数）撞上
-	// KV 耗尽：说明是这条请求本身放不下，而不是缓存脏，再重启只是把同一段生成
-	// 重跑一遍（可能上百秒），直接降级。
+	// stuck means that after clearing the cache it hit KV exhaustion at exactly the same
+	// position (prompt + number of generated tokens): this request itself does not fit,
+	// rather than the cache being dirty; restarting would just re-run the same stretch of
+	// generation (possibly hundreds of seconds), so degrade directly.
 	stuck bool
-	// failSeen/failPrompt/failPos 记录上一次 KV 耗尽时的位置，用于判断 stuck。
+	// failSeen/failPrompt/failPos record the position of the last KV exhaustion, used to
+	// determine stuck.
 	failSeen            bool
 	failPrompt, failPos int
 
-	// partial 是主上下文里已经生成的内容。请求被交给救援上下文重跑时先存下来：
-	// 救援也失败（或队列放不下）时按「有损成功」交回它，不会比不救援更差。
+	// partial is the content already generated in the main context. It is saved before the
+	// request is handed off to the rescue context for a re-run: if rescue also fails (or the
+	// queue cannot accept it), it is returned as a partial success, no worse than no rescue.
 	partial string
 }
 
@@ -86,7 +100,7 @@ type batchResp struct {
 	err error
 }
 
-// yzmSlot 是一条 llama 序列及其解码状态。
+// yzmSlot is a llama sequence and its decode state.
 type yzmSlot struct {
 	seq     llama.SeqId
 	sampler llama.Sampler
@@ -95,25 +109,25 @@ type yzmSlot struct {
 	req    *batchReq
 	out    bytes.Buffer
 	token  llama.Token
-	ready  bool      // token 待解码
-	pos    llama.Pos // 下一个待解码 token 的位置
-	gen    int       // 已生成的 token 数
+	ready  bool      // token pending decode
+	pos    llama.Pos // position of the next token to decode
+	gen    int       // number of generated tokens
 	maxGen int
 
-	// batchPos 是 token 在本次 decode 里写入的位置。位置只在 decode 成功后才推进
-	// （见 decodeStep）：失败时如果已经推进，重试就会在 KV 里留一个空洞，后续
-	// 注意力会读到错位的历史。
+	// batchPos is the position the token was written at in this decode. The position is
+	// advanced only after a successful decode (see decodeStep): if advanced on failure, a
+	// retry would leave a hole in the KV and later attention would read misaligned history.
 	batchPos llama.Pos
 
-	batchIdx int32 // 本次 decode 中的下标，-1 表示未参与
+	batchIdx int32 // index within this decode; -1 means not participating
 
 	start        time.Time
-	promptTokens int // 前填占用的**位置**数（M-RoPE 下图像只算 max(nx,ny)）
-	promptCells  int // 前填占用的 **KV cell** 数（图像算 nx*ny）—— 预算按它算
+	promptTokens int // number of **positions** used by prefill (under M-RoPE an image counts only max(nx,ny))
+	promptCells  int // number of **KV cells** used by prefill (an image counts nx*ny) — the budget is computed from this
 	prefillMS    int64
 }
 
-// run 是唯一的 llama 调用者：收请求 → 分配槽位并前填 → 合批解码一步，循环往复。
+// run is the sole caller of llama: receive requests → assign slots and prefill → decode one batched step, looping.
 func (b *yzmaBackend) run() {
 	defer close(b.done)
 	batch := llama.BatchInit(int32(len(b.slots)), 0, 1)
@@ -128,7 +142,7 @@ func (b *yzmaBackend) run() {
 			for _, req := range pending {
 				req.resp <- batchResp{err: errBackendClosed}
 			}
-			// 关停时把还在队列里的请求一并答掉，避免调用方干等。
+			// On shutdown, answer requests still in the queue so callers do not wait forever.
 			for {
 				select {
 				case req := <-b.reqCh:
@@ -140,7 +154,8 @@ func (b *yzmaBackend) run() {
 		default:
 		}
 
-		// 1) 收集请求：空闲时阻塞等首个请求并开攒批窗口，否则只做非阻塞排空。
+		// 1) Collect requests: when idle, block for the first request and open the batch
+		//    window; otherwise only drain non-blockingly.
 		if b.activeSlots() == 0 && len(pending) == 0 {
 			select {
 			case req := <-b.reqCh:
@@ -153,8 +168,9 @@ func (b *yzmaBackend) run() {
 			pending = b.drain(pending, 0)
 		}
 
-		// 2) 无法按序列回收 KV 的模型：等所有序列空闲后、收编新请求之前整块清一次，
-		//    否则残留的 KV cell 会污染新序列的注意力。
+		// 2) Models that cannot reclaim KV per sequence: once all sequences are idle, clear
+		//    the whole block once before admitting new requests; otherwise residual KV cells
+		//    pollute the attention of new sequences.
 		if b.needClear && b.activeSlots() == 0 {
 			if err := llama.MemoryClear(b.mem, true); err != nil {
 				b.log.Warn("kv clear failed", "error", err)
@@ -162,8 +178,8 @@ func (b *yzmaBackend) run() {
 			b.needClear = false
 		}
 
-		// 3) 收编：空槽 + 未取消的请求 → 前填。needClear 未清掉时不收编，
-		//    等在途序列全部结束再统一清空。
+		// 3) Admit: empty slot + uncanceled request → prefill. When needClear has not been
+		//    cleared, do not admit; wait until all in-flight sequences end, then clear at once.
 		for !b.needClear && len(pending) > 0 {
 			req := pending[0]
 			if err := req.ctx.Err(); err != nil {
@@ -173,19 +189,19 @@ func (b *yzmaBackend) run() {
 			}
 			sl := b.freeSlot()
 			if sl == nil {
-				break // 槽位已满，剩下的下一轮再收
+				break // slots are full; admit the rest next round
 			}
 			pending = pending[1:]
 			if err := b.prefill(sl, req, piece); err != nil {
 				b.releaseSlot(sl)
 				if errors.Is(err, errHandedOff) {
-					// prefill 里已经交给救援/降级：结果已送出，别再回一次。
+					// Already handed off to rescue/degraded in prefill: the result is sent, do not send again.
 					continue
 				}
 				var kvErr kvSlotError
 				if errors.As(err, &kvErr) {
-					// 前填阶段就撞上 KV 耗尽：整块清空后重排（extra=本条请求）。
-					// 本条请求的重启次数用尽时，recoverKV 已经把它降级交回。
+					// Hit KV exhaustion during prefill: clear the whole block and requeue (extra=this request).
+					// If this request has used up its restarts, recoverKV has already degraded and returned it.
 					if reqs, ok := b.recoverKV(req); ok {
 						pending = append(reqs, pending...)
 					}
@@ -201,14 +217,16 @@ func (b *yzmaBackend) run() {
 		if err := b.decodeStep(batch, piece); err != nil {
 			var kvErr kvSlotError
 			if errors.As(err, &kvErr) {
-				// 先做故障隔离：整批失败通常只有一条序列放不下，把那条摘出去
-				// 后原样重试，被连累的序列保住已经生成的 token（也不必重新做
-				// 视觉编码）。隔离拿不出结论时再整块清空重排。
+				// Isolate first: a whole-batch failure usually has only one sequence that does not
+				// fit; pull it out and retry as-is, so the affected sequences keep their generated
+				// tokens (and skip redoing vision encoding). Only when isolation is inconclusive do
+				// we clear the whole block and requeue.
 				if b.kvIsolate() {
 					continue
 				}
-				// 在途请求整批清空缓存后重新前填（剩下的先排队）；
-				// 重启次数用尽的请求由 recoverKV 降级交回，不再连累同批。
+				// Clear the cache for the whole batch of in-flight requests and re-prefill (the rest
+				// queue up first); requests out of restarts are degraded and returned by recoverKV,
+				// no longer dragging down the same batch.
 				if reqs, ok := b.recoverKV(nil); ok {
 					pending = append(reqs, pending...)
 				}
@@ -219,16 +237,19 @@ func (b *yzmaBackend) run() {
 	}
 }
 
-// blameKV 在若干在途序列的当前位置（pos，与候选顺序一致）里挑出最可能
-// 「自己放不下」的那一条：位置最靠前的那条。
+// blameKV picks, among the current positions of several in-flight sequences (pos, in the
+// same order as the candidates), the one most likely to "not fit by itself": the one with
+// the furthest-forward position.
 //
-// 判定依据两条，任一成立就认为是它：
-//   - nearBudget：位置已到每序列预算的 3/4 —— 纯预算问题，重试不可能成功；
-//   - outlier：位置 ≥ 次大者的两倍（留 64 的常数余量）—— 一条异常长的输出
-//     把同批其它正常请求连累了。
+// It uses two criteria; if either holds, that sequence is blamed:
+//   - nearBudget: position has reached 3/4 of the per-sequence budget — a pure budget
+//     problem, retrying cannot succeed;
+//   - outlier: position ≥ twice the second largest (with a constant margin of 64) — one
+//     abnormally long output is dragging down the other normal requests in the batch.
 //
-// 两条都不成立时说明看不出哪条有问题（更像整块 cache 的问题），ok=false，
-// 调用方应清空 cache 重排，而不是把在途请求一条条推给救援。
+// If neither holds, no single sequence can be pinpointed (more like a whole-block cache
+// problem); ok=false and the caller should clear the cache and requeue, rather than
+// pushing in-flight requests to rescue one by one.
 func blameKV(pos []int, perSeq int) (i int, nearBudget, outlier, ok bool) {
 	if len(pos) == 0 {
 		return 0, false, false, false
@@ -250,13 +271,15 @@ func blameKV(pos []int, perSeq int) (i int, nearBudget, outlier, ok bool) {
 	return i, nearBudget, outlier, nearBudget || outlier
 }
 
-// kvIsolate 处理「整个 batch 因为 KV 放不下而 rc=1」：rc=1 是**整批**失败
-// （llama.cpp 在 prepare 阶段就放弃了这一批），但通常只有一条序列是真的没地方
-// 放 —— 输出长得离谱的那条；其它序列只是被连累。这里把最可疑的那条交给救援
-// 上下文（或降级）并释放它的槽位，其余序列原地继续：不必清空 cache、不必重新
-// 前填（含视觉编码）、也不必重跑已经生成的 token。
+// kvIsolate handles "the whole batch returned rc=1 because KV does not fit": rc=1 is a
+// **whole-batch** failure (llama.cpp gives up on the batch in the prepare phase), but
+// usually only one sequence truly has nowhere to fit — the one whose output grew absurdly
+// long; the others are just collateral damage. The most suspicious sequence is handed to
+// the rescue context (or degraded) and its slot released, while the rest continue in
+// place: no need to clear the cache, re-prefill (including vision encoding), or re-run
+// already-generated tokens.
 //
-// 返回 true 表示已经摘掉一条，调用方应原样重试这一次 decode。
+// Returning true means one sequence was isolated; the caller should retry this decode as-is.
 func (b *yzmaBackend) kvIsolate() bool {
 	if b.kvIsolations >= maxKVIsolations {
 		return false
@@ -284,7 +307,7 @@ func (b *yzmaBackend) kvIsolate() bool {
 	return true
 }
 
-// secondPos 返回第二大的位置（用于日志：判断是不是"一条独大"）。
+// secondPos returns the second largest position (for logging: to tell whether "one stands alone").
 func secondPos(pos []int) int {
 	top1, top2 := -1, -1
 	for _, p := range pos {
@@ -300,8 +323,9 @@ func secondPos(pos []int) int {
 	return top2
 }
 
-// degrade 按"有损成功"交回一个请求：在槽里的连同已经生成的内容一起结束；
-// 不在槽里的（前填阶段就失败、或已经交给救援）交回 req.partial。
+// degrade returns a request as a "partial success": one still in a slot ends along with
+// its already generated content; one not in a slot (failed during prefill, or already
+// handed to rescue) gets req.partial.
 func (b *yzmaBackend) degrade(req *batchReq) {
 	for _, sl := range b.slots {
 		if sl.busy && sl.req == req {
@@ -318,9 +342,10 @@ func (b *yzmaBackend) degrade(req *batchReq) {
 	answer(req, req.partial, ErrPartialOutput)
 }
 
-// handOff 把主上下文放不下的请求交给救援上下文独占重跑（未开启救援时直接
-// 降级）。主上下文里它的槽位与 KV 一并回收：救援是「从零重跑」，保留槽位只会
-// 让它在同一处再次 rc=1，并把同批其它请求一起拖下水。
+// handOff gives a request that does not fit in the main context to the rescue context for
+// an exclusive re-run (degrades directly when rescue is disabled). Its slot and KV in the
+// main context are reclaimed too: rescue is a "re-run from scratch", so keeping the slot
+// would only make it hit rc=1 at the same spot again and drag the rest of the batch down.
 func (b *yzmaBackend) handOff(req *batchReq, reason string) {
 	for _, sl := range b.slots {
 		if sl.busy && sl.req == req {
@@ -337,9 +362,10 @@ func (b *yzmaBackend) handOff(req *batchReq, reason string) {
 		b.degrade(req)
 		return
 	}
-	// 剩余时间太短就不救援：救援要从零前填再重新生成，赶不及的话不但救不回
-	// 内容，还会跨过页级 deadline —— 页超时是整份文档的致命错误，有损成功
-	// 比整单失败好。
+	// Do not rescue when too little time remains: rescue re-prefills from scratch and
+	// regenerates, and if it cannot finish it not only fails to save the content but also
+	// crosses the page-level deadline — a page timeout is fatal to the whole document, so a
+	// partial success beats failing the whole job.
 	if dl, ok := req.ctx.Deadline(); ok && time.Until(dl) < minRescueWindow {
 		b.log.Warn("not enough time left for a rescue attempt; returning partial output",
 			"reason", reason, "task", req.task.String(),
@@ -352,14 +378,16 @@ func (b *yzmaBackend) handOff(req *batchReq, reason string) {
 		b.log.Info("request queued for rescue context",
 			"reason", reason, "task", req.task.String(), "partial_chars", len(req.partial))
 	default:
-		// 救援很慢（独占整段上下文），队列满时不阻塞调度循环。
+		// Rescue is slow (it exclusively owns the whole context), so do not block the
+		// scheduling loop when the queue is full.
 		b.log.Warn("rescue queue is full; returning partial output instead",
 			"reason", reason, "task", req.task.String())
 		b.degrade(req)
 	}
 }
 
-// answer 交回结果；resp 有一格缓冲，调用方可能已因超时/取消返回，不必阻塞。
+// answer returns the result; resp has a one-slot buffer and the caller may have already
+// returned due to timeout/cancellation, so it need not block.
 func answer(req *batchReq, out string, err error) {
 	select {
 	case req.resp <- batchResp{out: out, err: err}:
@@ -367,7 +395,8 @@ func answer(req *batchReq, out string, err error) {
 	}
 }
 
-// drain 收取排队请求，直到攒满槽位或窗口结束；window<=0 表示只做非阻塞排空。
+// drain collects queued requests until slots are full or the window ends; window<=0 means
+// a non-blocking drain only.
 func (b *yzmaBackend) drain(pending []*batchReq, window time.Duration) []*batchReq {
 	var deadline <-chan time.Time
 	if window > 0 {
@@ -399,7 +428,7 @@ func (b *yzmaBackend) drain(pending []*batchReq, window time.Duration) []*batchR
 	return pending
 }
 
-// prefill 为请求做一次前填（含视觉编码），并采样出首个 token。
+// prefill performs one prefill (including vision encoding) for a request and samples the first token.
 func (b *yzmaBackend) prefill(sl *yzmSlot, req *batchReq, piece []byte) error {
 	chunks, bitmap, err := b.buildChunks(req)
 	if err != nil {
@@ -408,18 +437,20 @@ func (b *yzmaBackend) prefill(sl *yzmSlot, req *batchReq, piece []byte) error {
 	defer mtmd.InputChunksFree(chunks)
 	defer mtmd.BitmapFree(bitmap)
 
-	// 预算按 **KV cell 数** 算，不是按 mtmd 报的 n_pos（见 chunksCells）。
+	// The budget is computed by **number of KV cells**, not the n_pos reported by mtmd (see chunksCells).
 	cells := chunksCells(chunks)
 	if cells >= b.perSeq {
-		// 这条 prompt 本身在「按槽切开的 KV」里就放不下（大图 + M-RoPE 下
-		// 图像占 nx*ny 个 cell）：主上下文重试多少次都一样。救援上下文的
-		// n_ctx_seq 是整段 ctx_size，通常装得下 —— 交给它，而不是让块内容
-		// 变成空。救援不可用时 handOff 会直接按有损成功交回。
+		// This prompt itself does not fit in the "KV split by slot" (under a large image +
+		// M-RoPE an image occupies nx*ny cells): retrying in the main context is futile. The
+		// rescue context's n_ctx_seq is the whole ctx_size, which usually fits — hand it over
+		// rather than leaving the block's content empty. When rescue is unavailable, handOff
+		// returns a partial success directly.
 		b.handOff(req, fmt.Sprintf("prompt needs %d kv cells, over the per-sequence budget %d", cells, b.perSeq))
 		return errHandedOff
 	}
 
-	// 槽位可能被上一轮请求用过：先清掉该序列的 KV（只动自己，不影响其它序列）。
+	// The slot may have been used by a previous request: clear this sequence's KV first
+	// (touching only itself, not affecting other sequences).
 	b.dropSeq(sl.seq)
 
 	start := time.Now()
@@ -427,15 +458,16 @@ func (b *yzmaBackend) prefill(sl *yzmSlot, req *batchReq, piece []byte) error {
 	if rc := b.evalChunks(b.lctx, chunks, sl.seq, b.nBatch, &nPast); rc != 0 {
 		b.dropSeq(sl.seq)
 		if rc == 1 {
-			// 前填要的 cell 放不下：交给调度器清空 cache 后重排。
+			// The cells needed by prefill do not fit: let the scheduler clear the cache and requeue.
 			return kvSlotError{stage: "prefill", rc: 1}
 		}
 		return fmt.Errorf("infer/yzma: eval chunks failed rc=%d", rc)
 	}
 	prefill := time.Since(start)
-	// nPast 是**位置**（M-RoPE 下图像只推进 max(nx,ny)），生成时从它接着往后排；
-	// 预算扣的是 cell 数，两者不能混。（历史 bug：用 nPast 当 cell 数算生成预算，
-	// 图像请求因此多算了成百上千个 cell，必然在序列中段撞上 rc=1。）
+	// nPast is a **position** (under M-RoPE an image advances only max(nx,ny)), and generation
+	// continues from it; the budget deducts cell count, and the two must not be mixed. (A past
+	// bug: using nPast as the cell count to compute the generation budget over-counted
+	// hundreds to thousands of cells for image requests, inevitably hitting rc=1 mid-sequence.)
 	promptTokens := int(nPast)
 	if promptTokens < 1 || cells >= b.perSeq {
 		b.dropSeq(sl.seq)
@@ -458,14 +490,14 @@ func (b *yzmaBackend) prefill(sl *yzmSlot, req *batchReq, piece []byte) error {
 	sl.ready = false
 	llama.SamplerReset(sl.sampler)
 
-	// 前填的最后一次 decode 带 logits_last，idx=-1 即最后一个 token 的位置。
+	// The last decode of prefill carries logits_last; idx=-1 is the position of the last token.
 	b.advance(sl, llama.SamplerSample(sl.sampler, b.lctx, -1), piece)
 	return nil
 }
 
-// buildChunks 把请求编码成 mtmd 输入块（模板文本 + 图像）。调用方负责
-// InputChunksFree(chunks) 与 BitmapFree(bitmap)，且 bitmap 必须活到
-// HelperEvalChunks 结束（图像块在 eval 时才会真正读取它）。
+// buildChunks encodes a request into mtmd input chunks (template text + image). The caller
+// is responsible for InputChunksFree(chunks) and BitmapFree(bitmap), and the bitmap must
+// live until HelperEvalChunks finishes (image chunks actually read it during eval).
 func (b *yzmaBackend) buildChunks(req *batchReq) (mtmd.InputChunks, mtmd.Bitmap, error) {
 	bitmap := mtmd.BitmapInit(uint32(req.w), uint32(req.h), req.rgb)
 	if bitmap == 0 {
@@ -499,16 +531,17 @@ func (b *yzmaBackend) buildChunks(req *batchReq) (mtmd.InputChunks, mtmd.Bitmap,
 	return chunks, bitmap, nil
 }
 
-// evalChunks 前填一组输入块。mtmd 上下文（视觉编码器）不能并发使用：
-// 主调度器与救援上下文都从这里进出，由 mtmdMu 串行化。
+// evalChunks prefills a set of input chunks. The mtmd context (vision encoder) cannot be
+// used concurrently: both the main scheduler and the rescue context go through here,
+// serialized by mtmdMu.
 func (b *yzmaBackend) evalChunks(lctx llama.Context, chunks mtmd.InputChunks, seq llama.SeqId, nBatch int32, nPast *llama.Pos) int32 {
 	b.mtmdMu.Lock()
 	defer b.mtmdMu.Unlock()
 	return mtmd.HelperEvalChunks(b.mtmdCtx, lctx, chunks, 0, seq, nBatch, true, nPast)
 }
 
-// decodeStep 把各活跃序列的待解码 token 合成一个 batch 解码一次，
-// 再按各序列自己的采样器采样下一个 token。
+// decodeStep combines the pending tokens of all active sequences into one batch and
+// decodes once, then samples the next token with each sequence's own sampler.
 func (b *yzmaBackend) decodeStep(batch llama.Batch, piece []byte) error {
 	if err := batch.Clear(); err != nil {
 		return fmt.Errorf("infer/yzma: batch clear: %w", err)
@@ -535,9 +568,10 @@ func (b *yzmaBackend) decodeStep(batch llama.Batch, piece []byte) error {
 	if rc, err := llama.Decode(b.lctx, batch); err != nil {
 		return fmt.Errorf("infer/yzma: decode: %w", err)
 	} else if rc != 0 {
-		// rc=1 (NoKvSlot)：KV cache 找不到足够的 cell。记下各序列的占用，
-		// 便于判断是整块占满还是碎片导致的连续分配失败。注意这是**整批**失败：
-		// 只要有一条序列没地方放，同一批里其它序列的 token 也没被解码。
+		// rc=1 (NoKvSlot): the KV cache cannot find enough cells. Record each sequence's usage
+		// to judge whether the whole block is full or fragmentation caused a contiguous
+		// allocation failure. Note this is a **whole-batch** failure: if one sequence has
+		// nowhere to fit, the other sequences' tokens in the same batch are not decoded either.
 		for _, sl := range b.slots {
 			if !sl.busy || sl.batchIdx < 0 {
 				continue
@@ -552,8 +586,9 @@ func (b *yzmaBackend) decodeStep(batch llama.Batch, piece []byte) error {
 					"seq", int(sl.seq), "task", req.task.String(),
 					"prompt_tokens", sl.promptTokens, "gen_tokens", sl.gen)
 			}
-			// pos_max 是该序列在 KV 里的最高位置（占用上限的最好近似）：它远小于
-			// per_seq 却仍然 rc=1，说明问题不在这一条自己，而在整块 cache。
+			// pos_max is the highest position of this sequence in the KV (the best approximation of
+			// its usage cap): if it is far below per_seq yet still rc=1, the problem is not this
+			// sequence itself but the whole cache block.
 			posMax, _ := llama.MemorySeqPosMax(b.mem, sl.seq)
 			b.log.Warn("yzma decode failed",
 				"rc", rc, "seq", int(sl.seq), "pos", int64(sl.pos),
@@ -571,8 +606,9 @@ func (b *yzmaBackend) decodeStep(batch llama.Batch, piece []byte) error {
 		if sl.batchIdx < 0 || !sl.busy {
 			continue
 		}
-		// 解码成功才推进位置：失败时 sl.pos 仍停在这个待解码 token 上，重试
-		// （见 kvIsolate）会把同一个 token 放回同一个位置，KV 里不会出现空洞。
+		// Advance the position only after a successful decode: on failure sl.pos stays on this
+		// pending token, and a retry (see kvIsolate) puts the same token back at the same
+		// position, leaving no hole in the KV.
 		sl.pos = sl.batchPos + 1
 		b.advance(sl, llama.SamplerSample(sl.sampler, b.lctx, sl.batchIdx), piece)
 	}
@@ -580,7 +616,8 @@ func (b *yzmaBackend) decodeStep(batch llama.Batch, piece []byte) error {
 	return nil
 }
 
-// advance 处理一个采样结果：写入输出、判断是否结束，或排入下一步解码。
+// advance handles one sampling result: write to output, decide whether it is done, or
+// queue it for the next decode step.
 func (b *yzmaBackend) advance(sl *yzmSlot, tok llama.Token, piece []byte) {
 	sl.ready = false
 	if llama.VocabIsEOG(b.vocab, tok) {
@@ -592,14 +629,17 @@ func (b *yzmaBackend) advance(sl *yzmSlot, tok llama.Token, piece []byte) {
 	}
 	sl.gen++
 	if sl.gen >= sl.maxGen {
-		// 这里**不**转救援：生成顶到每序列预算说明这条输出本身就极长，在整段
-		// ctx_size 里重跑只会更久，很可能跨过页级 deadline —— 而页超时会让整份
-		// 文档失败。保留半截内容（+ 告警）远好过把几十页一起废掉。
-		// 真需要更长的单条输出时，调大 ctx_size 或调小 n_batch_slots。
+		// Do **not** hand off to rescue here: hitting the per-sequence budget means this output
+		// is itself extremely long, and re-running in the whole ctx_size would only be slower,
+		// very likely crossing the page-level deadline — and a page timeout fails the whole
+		// document. Keeping the half content (+ a warning) is far better than wasting dozens of
+		// pages. If a genuinely longer single output is needed, increase ctx_size or lower
+		// n_batch_slots.
 		//
-		// 交回 ErrPartialOutput 而不是 nil：pipeline 会据此给该页记
-		// "output truncated (backend resource limit)"，客户端才知道这段内容不完整
-		// （例如只抄了一半的图表数据表）。这也避免上层再重试一次同样的截断。
+		// Return ErrPartialOutput rather than nil: the pipeline then records
+		// "output truncated (backend resource limit)" for the page, so the client knows the
+		// content is incomplete (e.g. a half-copied chart data table). This also prevents the
+		// upper layer from retrying the same truncation.
 		b.log.Warn("yzma output truncated at per-sequence budget",
 			"seq", int(sl.seq), "task", sl.req.task.String(),
 			"prompt_cells", sl.promptCells, "max_tokens", sl.maxGen, "chars", sl.out.Len())
@@ -610,7 +650,7 @@ func (b *yzmaBackend) advance(sl *yzmSlot, tok llama.Token, piece []byte) {
 	sl.ready = true
 }
 
-// finish 交回结果并释放槽位。
+// finish returns the result and releases the slot.
 func (b *yzmaBackend) finish(sl *yzmSlot, out string, err error) {
 	req := sl.req
 	if req != nil {
@@ -631,20 +671,22 @@ func (b *yzmaBackend) finish(sl *yzmSlot, out string, err error) {
 	}
 }
 
-// releaseSlot 回收槽位的 KV 与状态（不交回结果）。
+// releaseSlot reclaims the slot's KV and state (without returning the result).
 func (b *yzmaBackend) releaseSlot(sl *yzmSlot) {
-	// 该序列写入过的最后一个位置（dropSeq 之后必须一起消失）。
+	// The last position written by this sequence (it must disappear together after dropSeq).
 	last := int64(sl.pos) - 1
 	b.dropSeq(sl.seq)
 	b.checkResidue(sl.seq, last)
 	b.resetSlot(sl)
 }
 
-// checkResidue 确认 seq_rm 之后该序列真的没有 cell 了。残留的 cell 会一直
-// 占着 cache：累积到 ctx 用满时 llama_decode 返回 1（NoKvSlot），整个任务就
-// 败在任何一个页上。前几次残留会排队在空闲时整块清空；若每次都报残留
-// （说明 seq_rm 对该模型无效，或检测口径不符），就只记录不清理，
-// 交由 rc=1 自愈兜底，避免每个请求都触发整块清空拖垮吞吐。
+// checkResidue confirms that this sequence really has no cells after seq_rm. Residual
+// cells keep occupying the cache: once accumulated until ctx is full, llama_decode
+// returns 1 (NoKvSlot) and the whole task fails on any page. The first few residuals are
+// queued for a full clear when idle; if every check reports residue (meaning seq_rm is
+// ineffective for this model, or the detection threshold mismatches), only record it
+// without clearing, falling back to the rc=1 self-healing path to avoid every request
+// triggering a full clear and collapsing throughput.
 func (b *yzmaBackend) checkResidue(seq llama.SeqId, last int64) {
 	if last <= 0 {
 		return
@@ -662,7 +704,7 @@ func (b *yzmaBackend) checkResidue(seq llama.SeqId, last int64) {
 	}
 }
 
-// resetSlot 只清槽位状态，不动 KV（整块 clear 之后用）。
+// resetSlot clears only the slot state, not the KV (used after a full clear).
 func (b *yzmaBackend) resetSlot(sl *yzmSlot) {
 	sl.busy = false
 	sl.req = nil
@@ -675,19 +717,22 @@ func (b *yzmaBackend) resetSlot(sl *yzmSlot) {
 	sl.out.Reset()
 }
 
-// recoverKV 处理 KV 耗尽（llama_decode rc=1，或前填时 mtmd 返回 rc=1）：先摘掉
-// 已经用尽重启次数的请求（交给救援上下文独占重跑；救援不可用时按有损成功交回，
-// 避免它反复清空整块 cache 把同批其它请求一起拖下水），再把剩下的（外加 extra）
-// 整块清空后重新排队。调用方应先试 kvIsolate（只摘掉真正放不下的那一条），
-// 隔离给不出结论时才走到这里。
+// recoverKV handles KV exhaustion (llama_decode rc=1, or mtmd rc=1 during prefill): first
+// drop requests that have used up their restarts (hand them to the rescue context for an
+// exclusive re-run; if rescue is unavailable, return them as a partial success so they do
+// not repeatedly clear the whole cache and drag down the rest of the batch), then clear the
+// whole block for the rest (plus extra) and requeue them. The caller should try kvIsolate
+// first (isolating only the truly non-fitting one); only when isolation is inconclusive
+// does it get here.
 //
-// 返回需要重新排队的请求；ok=false 表示没有可重排的请求，调用方只需继续
-// 调度（需要时会安排一次整块清空）。
+// Returns the requests that need requeuing; ok=false means there are no requests to
+// requeue, and the caller just continues scheduling (a full clear is arranged when needed).
 //
-// 为什么要整块清而不是按序列回收：失败时已经分不清是哪条序列没有 cell，
-// 而按序列回收正是怀疑出问题的一环（残留/碎片）；现在在途序列本来就要重跑，
-// 一起清掉最干净。清完之后每条序列的预算仍是 perSeq，合计不超过 ctx-预留，
-// 因此重启本身不会再挤爆 cache。
+// Why clear the whole block instead of reclaiming per sequence: on failure it is no longer
+// clear which sequence lacks cells, and per-sequence reclaim is exactly the suspect step
+// (residual/fragmentation); in-flight sequences must be re-run anyway, so clearing them
+// together is cleanest. After clearing, each sequence's budget is still perSeq, whose sum
+// does not exceed ctx-reserve, so the restart itself will not overflow the cache again.
 func (b *yzmaBackend) recoverKV(extra *batchReq) ([]*batchReq, bool) {
 	b.kvIsolations = 0
 	var reqs []*batchReq
@@ -705,8 +750,9 @@ func (b *yzmaBackend) recoverKV(extra *batchReq) ([]*batchReq, bool) {
 			retry = append(retry, req)
 			continue
 		}
-		// 主上下文对这条请求已经无能为力（同一位置必然再次 rc=1）：交给
-		// 救援上下文独占重跑，保住内容；救援不可用才降级。
+		// The main context can do nothing more for this request (the same position will
+		// surely rc=1 again): hand it to the rescue context for an exclusive re-run to
+		// preserve the content; degrade only if rescue is unavailable.
 		b.handOff(req, "kv cache exhausted beyond restarts")
 	}
 	if len(retry) == 0 {
@@ -736,7 +782,7 @@ func (b *yzmaBackend) recoverKV(extra *batchReq) ([]*batchReq, bool) {
 	return retry, true
 }
 
-// failAll 让所有活跃序列以同一错误结束（解码失败、后端关闭）。
+// failAll ends all active sequences with the same error (decode failure, backend closed).
 func (b *yzmaBackend) failAll(err error) {
 	for _, sl := range b.slots {
 		if sl.busy {
@@ -745,8 +791,9 @@ func (b *yzmaBackend) failAll(err error) {
 	}
 }
 
-// dropSeq 只移除该序列占用的 KV cell；若模型无法按序列回收
-// （递归/混合状态架构），标记整块清空，等所有序列空闲后再做。
+// dropSeq removes only the KV cells occupied by this sequence; if the model cannot reclaim
+// per sequence (recurrent/hybrid-state architectures), mark a full clear to be done once
+// all sequences are idle.
 func (b *yzmaBackend) dropSeq(seq llama.SeqId) {
 	ok, err := llama.MemorySeqRm(b.mem, seq, 0, -1)
 	if err != nil {
@@ -778,16 +825,18 @@ func (b *yzmaBackend) activeSlots() int {
 	return n
 }
 
-// chunksCells 返回这一批输入块实际要占用的 **KV cell** 数。
+// chunksCells returns the number of **KV cells** this batch of input chunks actually
+// occupies.
 //
-// 不能用 mtmd 的 n_pos（`mtmd_input_chunk_get_n_pos`）当 cell 数：M-RoPE 模型
-// （Qwen2.5-VL 系）下图像的 n_pos 是 `max(nx, ny)`（时间维只占一份），而每个
-// 图像 embedding 在 KV 里各占一个 cell，实际是 `nx*ny` 个 —— 一张 37×23 的
-// 裁剪图 n_pos 只有 37，cell 却是 851。差出来的部分从「生成预算」里凭空多给了，
-// 请求因此必然在序列中段撞上 rc=1（NoKvSlot），而位置/日志看上去还离预算很远。
+// mtmd's n_pos (`mtmd_input_chunk_get_n_pos`) cannot be used as the cell count: for M-RoPE
+// models (the Qwen2.5-VL family) an image's n_pos is `max(nx, ny)` (the time dimension
+// counts only once), while each image embedding occupies one cell in the KV, actually
+// `nx*ny` — a 37×23 crop has n_pos of only 37 but 851 cells. The difference was silently
+// handed out of the "generation budget", so the request inevitably hit rc=1 (NoKvSlot)
+// mid-sequence while positions/logs still looked far from the budget.
 //
-// 图像 token 数用 `InputChunkGetNTokens`（= 图像 embedding 数 = cell 数），
-// 文本 token 数同样是它的 `n_tokens`。
+// The image token count uses `InputChunkGetNTokens` (= number of image embeddings = number
+// of cells); the text token count is likewise its `n_tokens`.
 func chunksCells(chunks mtmd.InputChunks) int {
 	n := 0
 	size := mtmd.InputChunksSize(chunks)
@@ -797,8 +846,8 @@ func chunksCells(chunks mtmd.InputChunks) int {
 	return n
 }
 
-// genBudget 是前填之后还能生成多少 token：每序列预算减去前填实际占用的 cell，
-// 再受 max_tokens 约束。永不为负。
+// genBudget is how many tokens can still be generated after prefill: the per-sequence
+// budget minus the cells actually used by prefill, further capped by max_tokens. Never negative.
 func genBudget(perSeq, promptCells, maxTok int) int {
 	n := perSeq - promptCells
 	if maxTok > 0 && n > maxTok {

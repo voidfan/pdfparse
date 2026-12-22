@@ -1,12 +1,12 @@
-// Package mineru 移植 MinerU（mineru-vl-utils MinerUClient）的版面处理层：
+// Package mineru ports MinerU's (mineru-vl-utils MinerUClient) layout processing layer:
 //
-//	布局检测输出解析 → 区域裁剪规划 → 按块类型识别 → 后处理 → markdown 组装
+//	layout detection output parsing → region crop planning → per-block-type recognition → post-processing → markdown assembly
 //
-// 模型推理本身仍由 infer.InferenceBackend 完成，本包只负责提示词选择、
-// bbox/角度/合并等协议解析与确定性后处理。
+// Model inference itself is still done by infer.InferenceBackend; this package only handles prompt selection,
+// protocol parsing (bbox/angle/merge), and deterministic post-processing.
 package mineru
 
-// MinerU 版面块类型（与 mineru-vl-utils structs.BlockType 对齐）。
+// MinerU layout block types (aligned with mineru-vl-utils structs.BlockType).
 const (
 	TypeText           = "text"
 	TypeTitle          = "title"
@@ -41,7 +41,7 @@ const (
 	TypeUnknown        = "unknown"
 )
 
-// blockTypes 是布局检测允许输出的类型集合。
+// blockTypes is the set of types layout detection may output.
 var blockTypes = map[string]struct{}{
 	TypeText: {}, TypeTitle: {}, TypeDocTitle: {}, TypeParagraphTitle: {},
 	TypeTable: {}, TypeEquation: {}, TypeFormulaNumber: {}, TypeCode: {},
@@ -54,59 +54,59 @@ var blockTypes = map[string]struct{}{
 	TypeEquationBlock: {}, TypeUnknown: {},
 }
 
-// ValidType 报告 t 是否为合法版面块类型。
+// ValidType reports whether t is a valid layout block type.
 func ValidType(t string) bool {
 	_, ok := blockTypes[t]
 	return ok
 }
 
-// imageAnalysisTypes 是可通过图像分析模型进一步识别的视觉块。
+// imageAnalysisTypes are visual blocks that can be further recognized by the image analysis model.
 var imageAnalysisTypes = map[string]struct{}{TypeImage: {}, TypeChart: {}}
 
-// paratextTypes 是版面页边元素（页眉/页脚/页码/脚注等）。
-// 对齐 MinerU renderer 的 DEFAULT 展示模式时会被隐藏；footnote/page_footnote
-// 与旧版服务一致一并隐藏。
+// paratextTypes are page furniture elements (header/footer/page number/footnote, etc.).
+// They are hidden when matching MinerU renderer's DEFAULT display mode; footnote/page_footnote
+// are also hidden, consistent with the legacy service.
 var paratextTypes = map[string]struct{}{
 	TypeHeader: {}, TypeFooter: {}, TypePageNumber: {},
 	TypeAsideText: {}, TypePageFootnote: {}, TypeFootnote: {},
 	TypeUnknown: {},
 }
 
-// Block 是一个版面块。BBox 为归一化坐标 [x1,y1,x2,y2]（0..1）。
+// Block is a layout block. BBox is normalized coordinates [x1,y1,x2,y2] (0..1).
 type Block struct {
 	Type      string
 	BBox      [4]float64
-	Angle     int  // 0/90/180/270；0 也表示未标注
-	AngleSet  bool // 上游是否显式给出了 <|rotate_*|> 记号
+	Angle     int  // 0/90/180/270; 0 also means unset
+	AngleSet  bool // whether upstream explicitly provided a <|rotate_*|> token
 	Content   string
-	MergePrev bool   // 仅 text：续接上一段
-	SubType   string // image/chart 分析出的子类型（line/bar/scatter/…）
-	// ImageName 是 image/chart 裁剪图的文件名（不含 images/ 目录），
-	// 由管线抽取素材时写入；Markdown 用它输出 ![](images/<name>) 引用。
+	MergePrev bool   // text only: continue the previous paragraph
+	SubType   string // subtype from image/chart analysis (line/bar/scatter/…)
+	// ImageName is the filename of the image/chart crop (without the images/ directory),
+	// written when the pipeline extracts assets; Markdown uses it to emit ![](images/<name>) references.
 	ImageName string
 }
 
-// Options 是版面解析/裁剪规划参数，默认值与 mineru-vl-utils 一致。
+// Options are layout parsing/crop planning params; defaults match mineru-vl-utils.
 type Options struct {
-	// DedupIoU 是同类型同角度框的去重 IoU 阈值。
+	// DedupIoU is the IoU threshold for deduplicating same-type same-angle boxes.
 	DedupIoU float64
-	// InternalBlockThreshold 是表格内部块/图片内标题的覆盖率阈值。
+	// InternalBlockThreshold is the coverage threshold for blocks inside tables / captions inside images.
 	InternalBlockThreshold float64
-	// ImageAnalysis 打开后 image/chart 也会送入 "Image Analysis:"。
+	// When ImageAnalysis is on, image/chart are also sent to "Image Analysis:".
 	ImageAnalysis bool
-	// ImageAnalysisImages 决定普通 image 块是否也做图像分析。默认 false：
-	// 只分析 chart，装饰性照片/截图不会进入 VLM（这类图片容易被幻觉成文本）。
+	// ImageAnalysisImages controls whether plain image blocks also get image analysis. Default false:
+	// only charts are analyzed, so decorative photos/screenshots do not enter the VLM (such images are easily hallucinated into text).
 	ImageAnalysisImages bool
-	// ImageAnalysisMinBlockSize/MinBlockArea 是 image/chart 参与分析的最小尺寸。
+	// ImageAnalysisMinBlockSize/MinBlockArea are the minimum size for image/chart to be analyzed.
 	ImageAnalysisMinBlockSize float64
 	ImageAnalysisMinBlockArea float64
-	// SkipParatext 为 true 时，最终会被 renderer 隐藏的页面辅助块
-	//（header/footer/page_number/aside_text/footnote/page_footnote）
-	// 不再送入识别，省掉无用的推理调用。
+	// When SkipParatext is true, page furniture blocks that the renderer will hide anyway
+	// (header/footer/page_number/aside_text/footnote/page_footnote)
+	// are not sent to recognition, avoiding useless inference calls.
 	SkipParatext bool
 }
 
-// DefaultOptions 返回 MinerU 上游默认值。
+// DefaultOptions returns MinerU upstream defaults.
 func DefaultOptions() Options {
 	return Options{
 		DedupIoU:                  0.9,
@@ -114,7 +114,7 @@ func DefaultOptions() Options {
 		ImageAnalysis:             false,
 		ImageAnalysisMinBlockSize: 0.1,
 		ImageAnalysisMinBlockArea: 0.01,
-		// 与 PostProcess 默认 AbandonParatext=true 对应：这些块识别了也会被丢弃。
+		// Corresponds to PostProcess's default AbandonParatext=true: these blocks are dropped even if recognized.
 		SkipParatext: true,
 	}
 }

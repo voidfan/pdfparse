@@ -416,7 +416,7 @@ func multipartBody(t *testing.T, files ...testFile) (io.Reader, string) {
 	return multipartFormBody(t, nil, files...)
 }
 
-// multipartFormBody 生成带标量表单字段的 multipart 请求（字段在前、文件在后）。
+// multipartFormBody builds a multipart request with scalar form fields (fields first, files last).
 func multipartFormBody(t *testing.T, fields map[string]string, files ...testFile) (io.Reader, string) {
 	t.Helper()
 	buf := new(bytes.Buffer)
@@ -449,7 +449,7 @@ func multipartFormBody(t *testing.T, fields map[string]string, files ...testFile
 func TestBuildDocumentZipIncludesImages(t *testing.T) {
 	images := []result.Image{
 		{Name: "a.jpg", Data: []byte("img-a")},
-		{Name: "a.jpg", Data: []byte("img-a")}, // 重复名称只写一次
+		{Name: "a.jpg", Data: []byte("img-a")}, // duplicate names are written only once
 	}
 	data, err := buildDocumentZip("![](images/a.jpg)", nil, nil, images)
 	if err != nil {

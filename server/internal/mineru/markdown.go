@@ -18,13 +18,13 @@ type MarkdownOptions struct {
 	PageIndex int
 }
 
-// Markdown 复现 MinerU renderer 的 markdown 组装规则：
-//   - 文档标题输出为一级标题，章节/子章节输出为二级标题（对齐参考解析结果）；
-//   - image/chart 输出 ![](images/<name>)，识别出的内容（如 <details> 图表数据）
-//     紧跟在图片引用之后；没有素材也没有内容时跳过；
-//   - 同页连续 ref_text 合并为一个参考文献组（上游 ReferenceGroup），
-//     各条之间用三空格硬换行分隔，而不是空行分段；
-//   - 非空内容以空行连接；merge_prev 的 text 块并入上一段（CJK 边界不加空格）。
+// Markdown reproduces the MinerU renderer's markdown assembly rules:
+//   - document titles render as level-one headings; sections/subsections as level-two headings (matching the reference parse output);
+//   - image/chart render as ![](images/<name>), with recognized content (e.g. <details> chart data)
+//     immediately after the image reference; skipped when there is neither asset nor content;
+//   - consecutive ref_text on the same page merge into one reference group (upstream ReferenceGroup),
+//     entries separated by a three-space hard line break rather than a blank-line paragraph;
+//   - non-empty content is joined by blank lines; merge_prev text blocks join the previous paragraph (no space added at a CJK boundary).
 func Markdown(blocks []Block) string {
 	return MarkdownWithOptions(blocks, MarkdownOptions{IncludeChartDetails: true})
 }
@@ -38,9 +38,9 @@ func MarkdownWithOptions(blocks []Block, opts MarkdownOptions) string {
 	for i := 0; i < len(blocks); i++ {
 		b := blocks[i]
 		if b.Type == TypeRefText {
-			// 上游 render/internals 的 iter_page_units 会把连续 ref_text
-			// 归为一个 ReferenceGroup，docvortex 的 markdown 渲染器再以
-			// "   \n" 逐条换行（不是空行），这里保持一致。
+			// upstream render/internals' iter_page_units groups consecutive ref_text
+			// into one ReferenceGroup, and docvortex's markdown renderer breaks
+			// each entry with "   \n" (not a blank line); we keep that behavior.
 			var items []string
 			for ; i < len(blocks) && blocks[i].Type == TypeRefText; i++ {
 				if content := strings.TrimRight(BlockMarkdown(blocks[i]), " \t"); content != "" {
@@ -51,7 +51,7 @@ func MarkdownWithOptions(blocks []Block, opts MarkdownOptions) string {
 			if len(items) > 0 {
 				parts = append(parts, strings.Join(items, "   \n"))
 			}
-			// 参考文献之后的普通 text 不应再并入引用块之前的段落。
+			// Plain text after references must not merge into the paragraph before the reference block.
 			lastTextIdx = -1
 			continue
 		}
@@ -92,8 +92,8 @@ func MarkdownWithOptions(blocks []Block, opts MarkdownOptions) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// BlockMarkdown 返回单个版面块在 markdown 中的渲染结果。
-// 标题块由 MarkdownWithOptions 统一分配层级；直接调用时保持一级标题。
+// BlockMarkdown returns the markdown rendering of a single layout block.
+// Heading levels are assigned by MarkdownWithOptions; direct calls keep level one.
 func BlockMarkdown(b Block) string {
 	switch b.Type {
 	case TypeDocTitle, TypeTitle, TypeParagraphTitle:
@@ -145,8 +145,8 @@ func headingLevel(title, typ string, firstOnFirstPage, refsSeen bool) int {
 }
 
 func isReferenceHeading(title string) bool {
-	t := strings.TrimSpace(strings.Trim(title, "：:"))
-	return strings.Contains(title, "参考文献") ||
+	t := strings.TrimSpace(strings.Trim(title, "\uff1a:"))
+	return strings.Contains(title, "\u53c2\u8003\u6587\u732e") ||
 		strings.EqualFold(t, "references") ||
 		strings.EqualFold(t, "reference")
 }

@@ -25,7 +25,7 @@ import (
 
 type fakeDoc struct {
 	pages  int
-	failOn int // -1 = 不失败
+	failOn int // -1 = do not fail
 	delay  time.Duration
 	calls  atomic.Int32
 	closed bool
@@ -78,7 +78,7 @@ func (r *fakeRenderer) Open(ctx context.Context, data []byte) (Doc, error) {
 }
 func (r *fakeRenderer) Close() error { return nil }
 
-// trackingBackend 记录推理并发峰值。
+// trackingBackend records the peak inference concurrency.
 type trackingBackend struct {
 	inner    infer.InferenceBackend
 	inFlight atomic.Int32
@@ -143,7 +143,7 @@ func TestRunPDFThreePages(t *testing.T) {
 	svc, jm := newTestService(t, r, mockBackend(t, infer.Options{}), 1, 10*time.Second)
 
 	job := jm.Create("doc.pdf")
-	pdfData := []byte("%PDF-1.4 fake") // Renderer 是 fake，头部即判定依据
+	pdfData := []byte("%PDF-1.4 fake") // the Renderer is a fake, so the header is the only criterion
 	if err := svc.Run(job.ID, job.Filename, pdfData); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -283,7 +283,7 @@ func TestRendererErrorFails(t *testing.T) {
 
 // ---- final-review fixes: C2 race, I1 run concurrency, I2 decode bomb ----
 
-// raceDoc 记录 Close 是否发生在 RenderPage 执行期间（C2 竞态探针）。
+// raceDoc records whether Close happened while RenderPage was executing (C2 race probe).
 type raceDoc struct {
 	fakeDoc
 	rendering       atomic.Bool
@@ -343,7 +343,7 @@ func TestCancelDoesNotCloseDocDuringRender(t *testing.T) {
 	}
 }
 
-// countingRenderer 跟踪并发打开的文档数（I1 任务级并发上限探针）。
+// countingRenderer tracks the number of concurrently open documents (I1 job-level concurrency limit probe).
 type countingRenderer struct {
 	open    atomic.Int32
 	maxOpen atomic.Int32
@@ -369,7 +369,7 @@ func (r *countingRenderer) Open(ctx context.Context, data []byte) (Doc, error) {
 			break
 		}
 	}
-	time.Sleep(30 * time.Millisecond) // 保持打开一会儿
+	time.Sleep(30 * time.Millisecond) // keep it open for a while
 	return &countingDoc{fakeDoc: fakeDoc{pages: r.pages, failOn: -1}, r: r}, nil
 }
 func (r *countingRenderer) Close() error { return nil }
@@ -398,7 +398,7 @@ func TestRunConcurrencyLimitsParallelTasks(t *testing.T) {
 	if got := r.maxOpen.Load(); got > 2 {
 		t.Errorf("max concurrently open docs = %d, want <= 2 (RunConcurrency)", got)
 	}
-	for _, id := range ids { // 排队而非失败：全部任务成功
+	for _, id := range ids { // queued rather than failed: all jobs succeed
 		j, _ := jm.Get(id)
 		if j.Status != jobs.StatusSucceeded {
 			t.Errorf("task %s status = %s, want succeeded", id, j.Status)
@@ -406,7 +406,7 @@ func TestRunConcurrencyLimitsParallelTasks(t *testing.T) {
 	}
 }
 
-// bigPNG 生成 IHDR 声称 10000x10000（1 亿像素）但数据极小的 PNG（I2 解压炸弹）。
+// bigPNG generates a PNG whose IHDR claims 10000x10000 (100 million pixels) but with tiny data (I2 decompression bomb).
 func bigPNG(t *testing.T) []byte {
 	t.Helper()
 	var img bytes.Buffer
@@ -414,10 +414,10 @@ func bigPNG(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	data := img.Bytes()
-	// PNG: 8 字节签名 + [len(4)] [IHDR(4)] [width(4)] [height(4)] ...
+	// PNG: 8-byte signature + [len(4)] [IHDR(4)] [width(4)] [height(4)] ...
 	binaryBigEndianPut(data[16:20], 10000)
 	binaryBigEndianPut(data[20:24], 10000)
-	// 重算 IHDR CRC：chunk 数据 = "IHDR" + 13 字节（data[12:29]）
+	// recompute the IHDR CRC: chunk data = "IHDR" + 13 bytes (data[12:29])
 	crc := crc32Check(data[12:29])
 	binaryBigEndianPut(data[29:33], crc)
 	return data
@@ -443,9 +443,9 @@ func TestDecodeBombRejected(t *testing.T) {
 	}
 }
 
-// ---- MinerU 两阶段流程 ----
+// ---- MinerU two-stage flow ----
 
-// scriptedBackend 按任务返回预设输出，并记录调用序列。
+// scriptedBackend returns preset output by task and records the call sequence.
 type scriptedBackend struct {
 	mu      sync.Mutex
 	calls   []prompt.Task
@@ -529,13 +529,13 @@ func TestTwoStageLayoutPipeline(t *testing.T) {
 	if page.Blocks[3].Latex != "E=mc^2" {
 		t.Errorf("latex = %q", page.Blocks[3].Latex)
 	}
-	// 布局检测 + 4 个区域识别。
+	// layout detection + 4 region recognitions.
 	if n := be.callCount(); n != 5 {
 		t.Errorf("inference calls = %d, want 5", n)
 	}
 }
 
-// 区域识别改为并发提交后（给后端合批用），每个块的结果仍必须落在原下标上。
+// After region recognition switched to concurrent submission (for backend batching), each block's result must still land on its original index.
 func TestTwoStageConcurrentBlocksKeepOrder(t *testing.T) {
 	inner := &scriptedBackend{
 		layout: "<|box_start|>50 50 900 100<|box_end|><|ref_start|>title<|ref_end|>" +
@@ -546,7 +546,7 @@ func TestTwoStageConcurrentBlocksKeepOrder(t *testing.T) {
 		table:   "<fcel>A<fcel>B<nl><fcel>1<fcel>2<nl>",
 		formula: "E=mc^2",
 	}
-	// trackingBackend 每个调用睡 20ms，确保并发窗口里同时有多个块在识别。
+	// trackingBackend sleeps 20ms per call, ensuring multiple blocks are recognizing simultaneously in the concurrency window.
 	be := &trackingBackend{inner: inner}
 	svc, jm := newTestService(t, &fakeRenderer{pages: 1, failOn: -1}, be, 4, 30*time.Second)
 	job := jm.Create("doc.pdf")
@@ -578,8 +578,8 @@ func TestTwoStageConcurrentBlocksKeepOrder(t *testing.T) {
 	}
 }
 
-// rendezvousBackend 在攒够 2 个并发调用前阻塞，用于确定性地验证页面级并发
-// （不依赖睡眠时序）。
+// rendezvousBackend blocks until 2 concurrent calls have accumulated, used to deterministically verify page-level concurrency
+// (without relying on sleep timing).
 type rendezvousBackend struct {
 	inner   infer.InferenceBackend
 	mu      sync.Mutex
@@ -615,10 +615,10 @@ func (b *rendezvousBackend) Recognize(ctx context.Context, img image.Image, task
 func (b *rendezvousBackend) Health() error { return b.inner.Health() }
 func (b *rendezvousBackend) Close() error  { return b.inner.Close() }
 
-// 页面级并发后，结果仍按页序组装（Markdown/Pages/图片去重顺序都不变）。
+// With page-level concurrency, results are still assembled in page order (Markdown/Pages/image dedup order all unchanged).
 func TestPageConcurrencyKeepsOrder(t *testing.T) {
 	be := newRendezvous(mockBackend(t, infer.Options{}))
-	// 推理并发 > 1 是页面级并发生效的前提（否则 sem 把两页的识别也串起来）。
+	// inference concurrency > 1 is a prerequisite for page-level concurrency to take effect (otherwise sem serializes the two pages' recognitions too).
 	svc, jm := newTestService(t, &fakeRenderer{pages: 3, failOn: -1, delay: 5 * time.Millisecond}, be, 2, 30*time.Second)
 	svc.deps.PageConcurrency = 2
 
@@ -694,7 +694,7 @@ func TestTwoStageExtractsImages(t *testing.T) {
 	}
 }
 
-// recordingBackend 记录 ImageAnalysis 调用的输入尺寸。
+// recordingBackend records the input size of ImageAnalysis calls.
 type recordingBackend struct {
 	inner *scriptedBackend
 	mu    sync.Mutex
@@ -742,7 +742,7 @@ func TestImageAnalysisCropMargin(t *testing.T) {
 	if len(rec.sizes) != 1 {
 		t.Fatalf("image analysis calls = %d, want 1", len(rec.sizes))
 	}
-	// 页面 612×792，bbox 0.2..0.7 = 306×396；外扩 5%（每边 dx=0.025）
+	// page 612×792, bbox 0.2..0.7 = 306×396; expand 5% (dx=0.025 per side)
 	// → x: int(0.175*612)=107 .. int(0.725*612)=443 → 336
 	//    y: int(0.175*792)=138 .. int(0.725*792)=574 → 436
 	if got, want := rec.sizes[0], (image.Point{X: 336, Y: 436}); got != want {
@@ -824,9 +824,9 @@ func TestTwoStageCropsRotatedBlock(t *testing.T) {
 	}
 }
 
-// ---- 识别重试 ----
+// ---- recognition retry ----
 
-// flakyBackend 让指定任务的前 n 次调用失败，其余委托给 inner。
+// flakyBackend makes the first n calls for the specified task fail; the rest delegate to inner.
 type flakyBackend struct {
 	inner infer.InferenceBackend
 	task  prompt.Task
@@ -874,7 +874,7 @@ func newFlaky(t *testing.T, failText int) (*flakyBackend, *Service, *jobs.Manage
 	return be, svc, jm
 }
 
-// 单次识别失败（例如 KV 耗尽）应重试一次后成功，而不是让整页/整个任务失败。
+// A single recognition failure (e.g. KV exhaustion) should succeed after one retry instead of failing the page/job.
 func TestRecognizeRetriesTransientFailure(t *testing.T) {
 	be, svc, jm := newFlaky(t, 1)
 	job := jm.Create("doc.pdf")
@@ -888,13 +888,13 @@ func TestRecognizeRetriesTransientFailure(t *testing.T) {
 	if md := got.Result.Pages[0].Markdown; !strings.Contains(md, "Hello world") {
 		t.Errorf("markdown = %q", md)
 	}
-	// 1 次失败 + 1 次成功。
+	// 1 failure + 1 success.
 	if n := be.taskTries(); n != 2 {
 		t.Errorf("text recognize tries = %d, want 2 (fail + retry)", n)
 	}
 }
 
-// 持续失败时只重试一次，之后如实报错，不无限重试。
+// On persistent failure, retry only once, then report the error faithfully without unbounded retries.
 func TestRecognizeGivesUpAfterOneRetry(t *testing.T) {
 	be, svc, jm := newFlaky(t, 10)
 	job := jm.Create("doc.pdf")
@@ -911,7 +911,7 @@ func TestRecognizeGivesUpAfterOneRetry(t *testing.T) {
 	}
 }
 
-// ---- 稳定性：有损成功 / 页面级失败隔离 ----
+// ---- stability: partial success / page-level failure isolation ----
 
 func hasWarning(warnings []string, substr string) bool {
 	for _, w := range warnings {
@@ -922,7 +922,7 @@ func hasWarning(warnings []string, substr string) bool {
 	return false
 }
 
-// partialBackend 对指定任务返回"有损成功"：部分文本 + infer.ErrPartialOutput。
+// partialBackend returns a "partial success" for the specified task: partial text + infer.ErrPartialOutput.
 type partialBackend struct {
 	inner *scriptedBackend
 	task  prompt.Task
@@ -940,8 +940,8 @@ func (b *partialBackend) Recognize(ctx context.Context, img image.Image, task pr
 func (b *partialBackend) Health() error { return nil }
 func (b *partialBackend) Close() error  { return nil }
 
-// 后端因资源问题只交回半截内容时，页面应保留这部分内容并记告警，
-// 既不重试（重试救不回那半截，还多花一次前填），也不让任务失败。
+// When the backend returns only half the content due to resource issues, the page should keep that content and record a warning,
+// neither retrying (a retry cannot recover the half and costs another prefill) nor failing the job.
 func TestPartialOutputIsUsedWithWarning(t *testing.T) {
 	inner := &scriptedBackend{
 		layout: "<|box_start|>50 120 900 200<|box_end|><|ref_start|>text<|ref_end|>",
@@ -965,13 +965,13 @@ func TestPartialOutputIsUsedWithWarning(t *testing.T) {
 	if n := be.calls.Load(); n != 1 {
 		t.Errorf("text recognize calls = %d, want 1 (no retry for partial output)", n)
 	}
-	// 布局 1 次走 inner（区域识别被 partialBackend 拦下，不进 inner）。
+	// layout runs once through inner (region recognition is intercepted by partialBackend and does not reach inner).
 	if n := inner.callCount(); n != 1 {
 		t.Errorf("layout calls = %d, want 1", n)
 	}
 }
 
-// colorDoc 把每页渲染成单一底色（R = 20*(页序+1)），后端据此判断自己在处理哪一页。
+// colorDoc renders each page as a single background color (R = 20*(page index+1)); the backend uses it to tell which page it is processing.
 type colorDoc struct{ fakeDoc }
 
 func (d *colorDoc) RenderPage(ctx context.Context, i int, maxW, maxH int) (image.Image, error) {
@@ -995,7 +995,7 @@ func (r *colorRenderer) Open(ctx context.Context, data []byte) (Doc, error) {
 }
 func (r *colorRenderer) Close() error { return nil }
 
-// pageFailBackend 按页面底色对指定页面让某类识别失败（其余委托给 inner）。
+// pageFailBackend makes the given recognition type fail for specified pages based on page tint (others delegate to inner).
 type pageFailBackend struct {
 	inner  *scriptedBackend
 	failOn map[uint8]bool
@@ -1024,11 +1024,11 @@ func oneTextBlock() *scriptedBackend {
 	}
 }
 
-// 41 页里坏 1 页，不该让另外 40 页作废：任务成功，坏页留空 + 告警。
+// 1 bad page out of 41 should not invalidate the other 40: the job succeeds, the bad page is left empty + warning.
 func TestFailedPageIsIsolated(t *testing.T) {
 	be := &pageFailBackend{
 		inner:  oneTextBlock(),
-		failOn: map[uint8]bool{20 * 2: true}, // 第 2 页
+		failOn: map[uint8]bool{20 * 2: true}, // page 2
 		task:   prompt.TextRecognition,
 	}
 	svc, jm := newTestService(t, &colorRenderer{pages: 3}, be, 1, 10*time.Second)
@@ -1062,11 +1062,11 @@ func TestFailedPageIsIsolated(t *testing.T) {
 	}
 }
 
-// 失败页数超过容忍上限（max(2, 页数的 10%)）时整份任务仍然失败。
+// When the failed page count exceeds the tolerance limit (max(2, 10% of pages)), the whole job still fails.
 func TestTooManyFailedPagesFailsJob(t *testing.T) {
 	be := &pageFailBackend{
 		inner:  oneTextBlock(),
-		failOn: map[uint8]bool{20 * 2: true, 20 * 3: true, 20 * 4: true}, // 第 2/3/4 页
+		failOn: map[uint8]bool{20 * 2: true, 20 * 3: true, 20 * 4: true}, // pages 2/3/4
 		task:   prompt.TextRecognition,
 	}
 	svc, jm := newTestService(t, &colorRenderer{pages: 4}, be, 1, 10*time.Second)

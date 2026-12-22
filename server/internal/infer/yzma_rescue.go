@@ -1,15 +1,18 @@
 //go:build llamacpp
 
-// yzma_rescue.go — 救援上下文（dedicated rescue context）。
+// yzma_rescue.go — the dedicated rescue context.
 //
-// 主上下文是一个多序列合批器：llama.cpp 在 kv_unified=false 下把 n_ctx 按
-// n_seq_max 切成互不相通的几段（n_ctx_seq = n_ctx / n_seq_max）。所以一条请求
-// 在主上下文里的物理上限只有 ctx_size/slots —— 需要的生成量超过它的请求，
-// 重启多少次都会在同一个位置撞上 rc=1（NoKvSlot），内容只能被截断。
+// The main context is a multi-sequence batcher: with kv_unified=false llama.cpp splits
+// n_ctx into mutually isolated segments by n_seq_max (n_ctx_seq = n_ctx / n_seq_max). So a
+// request's physical limit in the main context is only ctx_size/slots — a request needing
+// more generation than that hits rc=1 (NoKvSlot) at the same position no matter how many
+// times it restarts, and its content can only be truncated.
 //
-// 这里维护第二个上下文：同一份模型权重、n_seq_max=1、n_ctx_seq 是整段
-// ctx_size，给这类请求独占重跑一次。它懒创建（第一次真的需要时才分配，多占
-// 约 ctx_size 份 KV），串行使用，失败时退回「有损成功」——绝不比不救援更差。
+// This maintains a second context: the same model weights, n_seq_max=1, with n_ctx_seq
+// equal to the whole ctx_size, to re-run such requests exclusively once. It is lazily
+// created (allocated only when first truly needed, costing about ctx_size worth of KV),
+// used serially, and falls back to "partial success" on failure — never worse than no
+// rescue.
 package infer
 
 import (
@@ -22,31 +25,34 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-// rescueSeq 是救援上下文里唯一的序列 id。
+// rescueSeq is the sole sequence id in the rescue context.
 const rescueSeq llama.SeqId = 0
 
 const (
-	// minRescueWindow 是「还值得开一次救援」的最小剩余时间（请求 ctx 带页级
-	// deadline）。救援要从零前填再生成一遍，剩余太少只会白占时间。
+	// minRescueWindow is the minimum remaining time for which a rescue attempt is still
+	// worthwhile (the request ctx carries a page-level deadline). Rescue re-prefills from
+	// scratch and regenerates, so too little time left only wastes it.
 	minRescueWindow = 15 * time.Second
-	// rescueGrace 是救援在 deadline 前留出的收尾时间：宁可交回半截（有损成功），
-	// 也不能让页超时 —— 页超时会让整份文档失败。
+	// rescueGrace is the wrap-up time rescue reserves before the deadline: better to return
+	// half (partial success) than to let the page time out — a page timeout fails the whole
+	// document.
 	rescueGrace = 2 * time.Second
 )
 
-// errRescueDeadline 表示救援因为页级 deadline 临近而主动收尾。
+// errRescueDeadline indicates rescue wrapped up early because the page-level deadline is
+// approaching.
 var errRescueDeadline = errors.New("infer/yzma: rescue deadline reached")
 
-// rescueState 是救援上下文及其解码状态。救援上下文只服务一条请求，
-// 因此不需要调度器那套槽位/合批逻辑。
+// rescueState is the rescue context and its decode state. The rescue context serves only
+// one request, so it does not need the scheduler's slot/batching logic.
 type rescueState struct {
 	lctx    llama.Context
 	mem     llama.Memory
 	sampler llama.Sampler
 	batch   llama.Batch
 	batchOK bool
-	perSeq  int   // 单条序列可用的位置数（= 整段 ctx_size - 预留）
-	nBatch  int32 // 前填时的逻辑批大小
+	perSeq  int   // number of positions available to a single sequence (= whole ctx_size - reserve)
+	nBatch  int32 // logical batch size during prefill
 }
 
 func (r *rescueState) free() {
@@ -68,8 +74,9 @@ func (r *rescueState) free() {
 	r.mem = 0
 }
 
-// ensureRescue 懒创建救援上下文。创建失败只记录一次：失败几乎都是内存不够，
-// 每条请求都重试一次分配只会把主路径拖垮。
+// ensureRescue lazily creates the rescue context. A creation failure is recorded only
+// once: failures are almost always out of memory, and retrying the allocation on every
+// request would only drag down the main path.
 func (b *yzmaBackend) ensureRescue() (*rescueState, error) {
 	if b.rescue != nil {
 		return b.rescue, nil
@@ -79,13 +86,13 @@ func (b *yzmaBackend) ensureRescue() (*rescueState, error) {
 	}
 
 	cp := b.rescueParams
-	cp.NSeqMax = 1   // 独占：n_ctx_seq = n_ctx
-	cp.KVUnified = 0 // 与主上下文保持一致
+	cp.NSeqMax = 1   // exclusive: n_ctx_seq = n_ctx
+	cp.KVUnified = 0 // keep consistent with the main context
 	switch {
 	case b.rescueCtxSize > 0:
 		cp.NCtx = uint32(b.rescueCtxSize)
 	case b.ctxSz > 0:
-		// 默认沿用主上下文实际生效的 n_ctx（llama.cpp 可能调整过请求值）。
+		// By default reuse the main context's effective n_ctx (llama.cpp may have adjusted the requested value).
 		cp.NCtx = uint32(b.ctxSz)
 	}
 
@@ -143,7 +150,7 @@ func (b *yzmaBackend) ensureRescue() (*rescueState, error) {
 	return r, nil
 }
 
-// rescueLoop 串行执行救援请求。救援独占整段上下文，所以不并发。
+// rescueLoop runs rescue requests serially. Rescue exclusively owns the whole context, so it does not run concurrently.
 func (b *yzmaBackend) rescueLoop() {
 	defer close(b.rescueDone)
 	for {
@@ -163,7 +170,7 @@ func (b *yzmaBackend) rescueLoop() {
 	}
 }
 
-// rescueRun 在救援上下文里跑一条请求，并把结果交回（错误一律降级为有损成功）。
+// rescueRun runs one request in the rescue context and returns the result (errors are always degraded to a partial success).
 func (b *yzmaBackend) rescueRun(req *batchReq) {
 	if err := req.ctx.Err(); err != nil {
 		answer(req, "", err)
@@ -185,7 +192,8 @@ func (b *yzmaBackend) rescueRun(req *batchReq) {
 	case errors.Is(err, errBackendClosed):
 		answer(req, out, err)
 	case errors.Is(err, ErrPartialOutput):
-		// 救援跑满预算（输出本身就极长）：内容比主路径多就交救援的，仍按有损成功。
+		// Rescue hit the budget (the output itself is extremely long): if it has more content
+		// than the main path, return rescue's, still as a partial success.
 		best := out
 		if len(req.partial) > len(best) {
 			best = req.partial
@@ -194,8 +202,9 @@ func (b *yzmaBackend) rescueRun(req *batchReq) {
 	case req.ctx.Err() != nil:
 		answer(req, "", req.ctx.Err())
 	default:
-		// 救援也失败：交回内容更完整的那一份（主上下文的半截 / 救援的半截），
-		// 按「有损成功」处理，让调用方保留内容继续往下走。
+		// Rescue also failed: return the more complete of the two (the main context's half or
+		// rescue's half), handled as a "partial success" so the caller keeps the content and
+		// moves on.
 		best := req.partial
 		if len(out) > len(best) {
 			best = out
@@ -207,14 +216,14 @@ func (b *yzmaBackend) rescueRun(req *batchReq) {
 	}
 }
 
-// rescueEval 在救援上下文里从零重跑一次识别。救援上下文 n_seq_max=1，
-// 单条请求的预算是整段 ctx_size（而不是 ctx_size/slots）。
+// rescueEval re-runs one recognition from scratch in the rescue context. The rescue context
+// has n_seq_max=1, so a single request's budget is the whole ctx_size (not ctx_size/slots).
 func (b *yzmaBackend) rescueEval(req *batchReq) (string, error) {
 	r, err := b.ensureRescue()
 	if err != nil {
 		return "", err
 	}
-	// 排队期间 deadline 可能已经逼近：不值得再花一次前填。
+	// The deadline may have drawn near while queued: not worth spending another prefill.
 	if dl, ok := req.ctx.Deadline(); ok && time.Until(dl) < minRescueWindow {
 		return "", errRescueDeadline
 	}
@@ -226,12 +235,13 @@ func (b *yzmaBackend) rescueEval(req *batchReq) (string, error) {
 	defer mtmd.InputChunksFree(chunks)
 	defer mtmd.BitmapFree(bitmap)
 
-	// 预算按 KV cell 数算（图像是 nx*ny，不是 mtmd 报的 max(nx,ny)），见 chunksCells。
+	// The budget is computed by KV cell count (an image is nx*ny, not the max(nx,ny) reported
+	// by mtmd); see chunksCells.
 	cells := chunksCells(chunks)
 	if cells >= r.perSeq {
 		return "", fmt.Errorf("infer/yzma: rescue prompt needs %d kv cells, over the rescue budget %d", cells, r.perSeq)
 	}
-	// 独占一条序列：每次重跑前整块清空，不用担心残留污染。
+	// Exclusively owns one sequence: clear the whole block before each re-run, so residual pollution is not a concern.
 	if err := llama.MemoryClear(r.mem, true); err != nil {
 		return "", fmt.Errorf("infer/yzma: rescue kv clear: %w", err)
 	}
@@ -262,7 +272,8 @@ func (b *yzmaBackend) rescueEval(req *batchReq) (string, error) {
 		}
 		gen++
 		if gen >= maxGen {
-			// 同上：按有损成功交回，让 pipeline 给该页打截断告警，而不是当成完整输出。
+			// As above: return as a partial success so the pipeline flags the page as truncated
+			// rather than treating it as complete output.
 			b.log.Warn("rescue output truncated at rescue budget",
 				"task", req.task.String(), "prompt_tokens", promptTokens, "prompt_cells", cells,
 				"max_tokens", maxGen)
@@ -271,12 +282,13 @@ func (b *yzmaBackend) rescueEval(req *batchReq) (string, error) {
 		if err := req.ctx.Err(); err != nil {
 			return out.String(), err
 		}
-		// 页级 deadline 临近：主动收尾成交回半截，避免把整页（乃至整份文档）
-		// 拖进超时。
+		// Page-level deadline approaching: wrap up early and return half, avoiding dragging the
+		// whole page (or even the whole document) into a timeout.
 		if dl, ok := req.ctx.Deadline(); ok && time.Until(dl) < rescueGrace {
 			return out.String(), errRescueDeadline
 		}
-		// 关停时尽快退出：Close 要等这个循环结束才能释放 llama 句柄。
+		// Exit promptly on shutdown: Close must wait for this loop to end before releasing the
+		// llama handles.
 		select {
 		case <-b.stop:
 			return out.String(), errBackendClosed

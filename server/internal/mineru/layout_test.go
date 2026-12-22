@@ -36,7 +36,7 @@ func TestParseLayoutInvalidBBox(t *testing.T) {
 	if len(blocks) != 1 {
 		t.Fatalf("blocks = %d, want 1: %+v", len(blocks), blocks)
 	}
-	// 反向框 (400,400)-(100,500) 会被交换为 (0.1..0.4, 0.4..0.5)
+	// The reversed box (400,400)-(100,500) is swapped to (0.1..0.4, 0.4..0.5)
 	if blocks[0].BBox != [4]float64{0.1, 0.4, 0.4, 0.5} {
 		t.Errorf("bbox = %v", blocks[0].BBox)
 	}

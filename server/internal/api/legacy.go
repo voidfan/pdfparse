@@ -19,20 +19,20 @@ import (
 	"mineru/server/internal/mineru"
 )
 
-// MinerU 3.x 兼容的同步解析接口（POST /file_parse）。
+// MinerU 3.x-compatible synchronous parse endpoint (POST /file_parse).
 //
-// 请求为 multipart/form-data：files 可重复出现，其余为标量表单字段
-// （return_md=true 等）。响应与 3.x 的旧版信封一致：
+// The request is multipart/form-data: files may repeat, and the rest are scalar form fields
+// (return_md=true etc.). The response matches the 3.x legacy envelope:
 //
 //	{task_id, status, backend, file_names, created_at, started_at,
 //	 completed_at, error, status_url, result_url, version, results}
 //
-// 其中 results 以文件名去扩展名后的 stem 为键。
+// where results is keyed by the filename stem with the extension removed.
 const (
 	legacyDefaultEndPageID = 99999
 )
 
-// legacyTimeLayout 对齐旧版响应的时间格式（微秒 + 显式 UTC 偏移）。
+// legacyTimeLayout aligns with the legacy response time format (microseconds + explicit UTC offset).
 const legacyTimeLayout = "2006-01-02T15:04:05.000000+00:00"
 
 type legacyParseResponse struct {
@@ -71,7 +71,7 @@ type legacyUpload struct {
 	size int64
 }
 
-// handleLegacyFileParse 实现 MinerU 3.x 的同步 /file_parse。
+// handleLegacyFileParse implements MinerU 3.x's synchronous /file_parse.
 func (s *Server) handleLegacyFileParse(w http.ResponseWriter, r *http.Request) {
 	req, err := s.parseLegacyRequest(r)
 	if err != nil {
@@ -96,8 +96,8 @@ func (s *Server) handleLegacyFileParse(w http.ResponseWriter, r *http.Request) {
 	s.writeLegacyResponse(w, r, snap, req)
 }
 
-// parseLegacyRequest 流式读取 multipart：文件直接写入 blob 存储，标量字段
-// 收集到 url.Values。未知标量字段与 3.x 一样被忽略。
+// parseLegacyRequest streams the multipart body: files are written directly to blob storage, scalar fields
+// are collected into url.Values. Unknown scalar fields are ignored just like 3.x.
 func (s *Server) parseLegacyRequest(r *http.Request) (*legacyRequest, error) {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType != "multipart/form-data" {
@@ -122,7 +122,7 @@ func (s *Server) parseLegacyRequest(r *http.Request) (*legacyRequest, error) {
 		name := part.FormName()
 		filename := part.FileName()
 		if filename == "" {
-			// 标量表单字段（return_md、start_page_id 等）。
+			// scalar form field (return_md, start_page_id, etc.).
 			data, err := io.ReadAll(io.LimitReader(part, s.opts.MaxFormFieldBytes+1))
 			_ = part.Close()
 			if err != nil {
@@ -165,9 +165,9 @@ func (s *Server) parseLegacyRequest(r *http.Request) (*legacyRequest, error) {
 		return nil, invalidRequest("Supply one or more files fields", "files")
 	}
 
-	// 上游 3.x 的 return_content_list / return_model_output 本服务不生成。
-	// 这里只做布尔校验后接受（与 3.x 忽略未知字段的行为一致），避免存量
-	// 客户端因为多传一个选项就整体失败；响应中不输出对应键。
+	// This service does not generate upstream 3.x's return_content_list / return_model_output.
+	// They are only boolean-validated and then accepted (consistent with 3.x ignoring unknown fields), avoiding
+	// existing clients failing entirely for passing one extra option; the response omits the corresponding keys.
 	contentList, err := legacyFormBool(values, "return_content_list", false)
 	if err != nil {
 		return nil, err
@@ -209,7 +209,7 @@ func (s *Server) parseLegacyRequest(r *http.Request) (*legacyRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 未给出 end_page_id 时视为“到最后一页”（配置可收紧上限）。
+	// When end_page_id is not provided it is treated as "through the last page" (config may tighten the upper bound).
 	end, err := legacyFormInt(values, "end_page_id", maxPageID)
 	if err != nil {
 		return nil, err
@@ -245,7 +245,7 @@ func (s *Server) parseLegacyRequest(r *http.Request) (*legacyRequest, error) {
 		req.Formats = append(req.Formats, "zip")
 	}
 	if returnImages && !zipOut {
-		// 图片素材随自包含 zip 产物落盘，响应时再从中取出并 base64 编码。
+		// Image assets are stored with the self-contained zip output and extracted for base64 encoding when responding.
 		req.Formats = append(req.Formats, "zip")
 	}
 	for _, u := range uploads {
@@ -258,8 +258,8 @@ func (s *Server) parseLegacyRequest(r *http.Request) (*legacyRequest, error) {
 	return req, nil
 }
 
-// legacyPageRange 把 0 起、双闭的 start/end_page_id 转成内部页范围。
-// end 取默认哨兵值 99999 时表示“到最后一页”。
+// legacyPageRange converts the 0-based, inclusive start/end_page_id into the internal page range.
+// When end takes the default sentinel value 99999, it means "through the last page".
 func legacyPageRange(start, end, maxPageID int) (string, error) {
 	if start == 0 && end >= maxPageID {
 		return "", nil
@@ -304,8 +304,8 @@ func legacyFormInt(v url.Values, key string, def int) (int, error) {
 	return n, nil
 }
 
-// writeLegacyResponse 把任务快照渲染为旧版信封。解析失败时把文件级错误
-// 汇总到顶层 error 字段（partial 也会输出，避免异常被静默吞掉）。
+// writeLegacyResponse renders a job snapshot into the legacy envelope. When parsing fails, file-level errors are
+// aggregated into the top-level error field (partial also emits it, so exceptions are not silently swallowed).
 func (s *Server) writeLegacyResponse(w http.ResponseWriter, r *http.Request, snap jobSnapshot, req *legacyRequest) {
 	envelope := s.legacyEnvelope(r, snap)
 	if !isTerminal(snap.Fields.Status) {
@@ -318,7 +318,7 @@ func (s *Server) writeLegacyResponse(w http.ResponseWriter, r *http.Request, sna
 		return
 	}
 	if snap.Fields.Status == jobPartial {
-		// partial：返回成功文件的结果，同时把失败原因写入 error。
+		// partial: return the successful files' results while writing the failure reason into error.
 		envelope.Error = legacyFirstError(snap)
 	}
 	if req.Zip {
@@ -402,9 +402,9 @@ func (s *Server) fillLegacyResults(envelope legacyParseResponse, snap jobSnapsho
 	return nil
 }
 
-// legacyImages 从文件的自包含 zip 产物中取出 images/ 下的素材，以 markdown
-// 引用的文件名（不含目录）为键、base64 编码内容为值，对齐 3.x 的
-// results.<stem>.images。
+// legacyImages extracts assets under images/ from the file's self-contained zip output, keyed by the filename
+// referenced in markdown (without directory) with base64-encoded content as the value, aligning with 3.x's
+// results.<stem>.images.
 func (s *Server) legacyImages(f jobFileResult) (map[string]string, error) {
 	ref := outputRefByName(f.OutputFiles, "zip")
 	if ref == nil {
@@ -484,12 +484,12 @@ func legacyFileNames(snap jobSnapshot) []string {
 	return names
 }
 
-// legacyFirstError 返回首个文件错误（带上文件名），供旧版信封的 error 字段。
+// legacyFirstError returns the first file error (with filename) for the legacy envelope's error field.
 func legacyFirstError(snap jobSnapshot) *ErrorDetail {
 	return snap.Fields.Error
 }
 
-// legacyFileStem 复现 pathlib.Path(name).stem：去掉目录与最后一个扩展名。
+// legacyFileStem reproduces pathlib.Path(name).stem: remove the directory and the final extension.
 func legacyFileStem(name string) string {
 	base := name
 	if i := strings.LastIndexAny(base, `/\`); i >= 0 {

@@ -6,8 +6,8 @@ import (
 	"mineru/server/internal/config"
 )
 
-// yzma 后端的在途识别数不应超过合批槽位数（多出来的只会排在信号量上），
-// mock 后端不受槽位限制。
+// The in-flight recognition count for the yzma backend must not exceed the batch slot
+// count (the excess would only queue on the semaphore); the mock backend is not slot-limited.
 func TestInferConcurrency(t *testing.T) {
 	cases := []struct {
 		name    string

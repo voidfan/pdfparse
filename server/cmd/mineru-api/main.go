@@ -1,7 +1,7 @@
-// Command mineru-api 启动 MinerU 兼容的 V1 文档解析 HTTP 服务。
+// Command mineru-api starts the MinerU-compatible V1 document parsing HTTP service.
 //
-// 组装链：config → infer 后端（mock|yzma）→ pdf WASM 渲染器 →
-// pipeline.Service → api.Server（/v1）→ http.Server（优雅停机）。
+// Assembly chain: config → infer backend (mock|yzma) → pdf WASM renderer →
+// pipeline.Service → api.Server (/v1) → http.Server (graceful shutdown).
 package main
 
 import (
@@ -26,7 +26,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "", "YAML 配置文件路径（也可用 MU_CONFIG 环境变量）")
+	configPath := flag.String("config", "", "path to YAML config file (MU_CONFIG env var also works)")
 	flag.Parse()
 
 	if err := run(*configPath); err != nil {
@@ -91,7 +91,7 @@ func run(configPath string) error {
 		return fmt.Errorf("init api: %w", err)
 	}
 
-	// 文件/任务 janitor：按保留期清理过期记录与无引用 blob。
+	// File/job janitor: cleans up expired records and unreferenced blobs by retention period.
 	janitorStop := make(chan struct{})
 	janitorDone := make(chan struct{})
 	go func() {
@@ -116,14 +116,14 @@ func run(configPath string) error {
 		Handler:           apiSrv,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		ReadTimeout:       cfg.Server.ReadTimeout,
-		// 同步 /file_parse 的等待上限由 api.*_wait_timeout 控制，
-		// 因此不设置固定的 WriteTimeout（0 = 由处理逻辑决定）。
+		// The wait limit for synchronous /file_parse is controlled by api.*_wait_timeout,
+		// so no fixed WriteTimeout is set (0 = decided by the handling logic).
 		WriteTimeout: 0,
 		IdleTimeout:  cfg.Server.IdleTimeout,
 	}
 
-	// 推理健康看门狗：Health 连续 3 次报错（后端连续失败且 5 分钟无成功）
-	// 后主动退出，让 deploy 脚本的 supervisor 重新拉起进程。单纯 503 不会自愈。
+	// Inference health watchdog: after Health errors 3 times in a row (backend failing continuously with no success for 5 minutes),
+	// exit proactively so the deploy script's supervisor restarts the process. A plain 503 does not self-heal.
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -179,9 +179,9 @@ func run(configPath string) error {
 	if err := srv.Shutdown(shutCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
-	// 停机顺序：HTTP 停止接收 → 停 janitor → 取消所有活动任务并等待 →
-	// （defer 链）backend.Close/pdfRenderer.Close 卸载共享库。
-	// 顺序颠倒会在 purego FFI 调用进行中卸载 dylib 导致段错误。
+	// Shutdown order: HTTP stops accepting → stop janitor → cancel all active jobs and wait →
+	// (defer chain) backend.Close/pdfRenderer.Close unload shared libraries.
+	// Reversing the order would unload the dylib while purego FFI calls are in flight, causing a segfault.
 	close(janitorStop)
 	<-janitorDone
 	if err := apiSrv.Shutdown(shutCtx); err != nil {

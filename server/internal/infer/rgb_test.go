@@ -27,7 +27,7 @@ func TestToRGBRGBA(t *testing.T) {
 }
 
 func TestToRGBRGBAPremultiplied(t *testing.T) {
-	// RGBA 存的是预乘值：半透明纯红 = (128,0,0,128)，PNG 里写的是 (255,0,0,128)。
+	// RGBA stores premultiplied values: translucent pure red = (128,0,0,128), while the PNG holds (255,0,0,128).
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	img.Set(0, 0, color.RGBA{R: 128, G: 0, B: 0, A: 128})
 
@@ -82,7 +82,7 @@ func TestToRGBGray(t *testing.T) {
 
 func TestToRGBYCbCr(t *testing.T) {
 	img := image.NewYCbCr(image.Rect(0, 0, 1, 1), image.YCbCrSubsampleRatio444)
-	img.Y[0], img.Cb[0], img.Cr[0] = 76, 85, 255 // 红色
+	img.Y[0], img.Cb[0], img.Cr[0] = 76, 85, 255 // red
 
 	_, _, pix := toRGB(img)
 	if pix[0] < 250 || pix[1] > 5 || pix[2] > 5 {
@@ -91,7 +91,7 @@ func TestToRGBYCbCr(t *testing.T) {
 }
 
 func TestToRGBFallback(t *testing.T) {
-	// *image.Gray16 不在快速路径里，走 default 分支（NRGBAModel 转换）。
+	// *image.Gray16 is not on the fast path; it goes through the default branch (NRGBAModel conversion).
 	img := image.NewGray16(image.Rect(0, 0, 1, 1))
 	img.SetGray16(0, 0, color.Gray16{Y: 0x8080})
 

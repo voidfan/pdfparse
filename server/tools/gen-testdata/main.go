@@ -1,5 +1,5 @@
-// Command gen-testdata 生成 smoke-test 用的静态样例文件：
-// testdata/sample.pdf（3 页 letter，含文字）与 testdata/sample.png。
+// Command gen-testdata generates static sample files for smoke-test:
+// testdata/sample.pdf (3 letter pages with text) and testdata/sample.png.
 package main
 
 import (
@@ -67,7 +67,7 @@ func makePDF(n int) []byte {
 	return buf.Bytes()
 }
 
-// makePNG 生成 800x600 渐变图 + 深色横条（供 VLM/mock 输出差异可见）。
+// makePNG generates an 800x600 gradient image + dark bar (so VLM/mock output differences are visible).
 func makePNG() []byte {
 	img := image.NewRGBA(image.Rect(0, 0, 800, 600))
 	for y := 0; y < 600; y++ {

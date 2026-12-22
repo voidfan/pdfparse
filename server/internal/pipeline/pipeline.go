@@ -1,16 +1,16 @@
-// Package pipeline 编排一次解析任务：输入分流（PDF/图片）→ 逐页渲染
-// （prefetch 流水线）→ MinerU 两阶段版面处理（布局检测 → 区域裁剪识别 →
-// 后处理 → markdown 组装）→ 结果写入 jobs。
+// Package pipeline orchestrates a single parse job: input dispatch (PDF/image) → per-page rendering
+// (prefetch pipeline) → MinerU two-stage layout processing (layout detection → region crop recognition →
+// post-processing → markdown assembly) → result written to jobs.
 //
-// 两阶段流程对齐 MinerU（mineru-vl-utils MinerUClient）：
-//   - PDF 以 200 DPI 渲染（长边不超过 3500px），图片输入直接使用原图；
-//   - 整页缩放到 1036×1036 做 "Layout Detection:"；
-//   - 按解析出的块裁剪、按角度旋转、按短边/长宽比规整后，
-//     分别用 Text/Table/Formula/Image Analysis 提示词识别；
-//   - OTSL→HTML、公式定界符、merge_prev 合并等确定性后处理。
+// The two-stage flow aligns with MinerU (mineru-vl-utils MinerUClient):
+//   - PDFs are rendered at 200 DPI (long edge no more than 3500px); image inputs use the original image directly;
+//   - the whole page is scaled to 1036×1036 for "Layout Detection:";
+//   - after cropping by the parsed blocks, rotating by angle, and normalizing by short edge/aspect ratio,
+//     recognition is run separately with the Text/Table/Formula/Image Analysis prompts;
+//   - deterministic post-processing such as OTSL→HTML, formula delimiters, and merge_prev merging.
 //
-// 布局输出不可用时自动回退到单阶段整页 "Text Recognition:"，
-// 保证模型输出异常时任务仍可完成。
+// When layout output is unavailable, it automatically falls back to single-stage whole-page "Text Recognition:",
+// ensuring the job still completes when the model output is abnormal.
 package pipeline
 
 import (
@@ -41,7 +41,7 @@ import (
 	"mineru/server/internal/result"
 )
 
-// Doc 与 pdf.Doc 结构兼容（依赖倒置，便于测试替身）。
+// Doc is structurally compatible with pdf.Doc (dependency inversion, for test doubles).
 type Doc interface {
 	PageCount() int
 	PageSize(i int) (width, height float64, err error)
@@ -49,44 +49,44 @@ type Doc interface {
 	Close() error
 }
 
-// Renderer 与 pdf.Renderer 结构兼容。
+// Renderer is structurally compatible with pdf.Renderer.
 type Renderer interface {
 	Open(ctx context.Context, data []byte) (Doc, error)
 	Close() error
 }
 
-// Deps 是 Service 依赖。MinerU 两阶段参数为零值时使用上游默认值。
+// Deps holds Service dependencies. When MinerU two-stage parameters are zero, upstream defaults are used.
 type Deps struct {
 	Renderer       Renderer
 	Backend        infer.InferenceBackend
 	Jobs           *jobs.Manager
 	Concurrency    int
-	RunConcurrency int // 同时在跑的任务数上限（渲染池/内存约束），默认 2
-	// PageConcurrency 是同一任务内同时在处理的页数：>1 时下一页的布局检测
-	// 能与上一页的区域识别重叠（合批解码需要多请求同时在途）。默认 1。
+	RunConcurrency int // max number of jobs running at once (render pool/memory constraint), default 2
+	// PageConcurrency is the number of pages processed at once within the same job: when >1, the next page's layout detection
+	// can overlap the previous page's region recognition (batched decode needs multiple requests in flight). Default 1.
 	PageConcurrency int
 	PerPageTimeout  time.Duration
 	MaxPixels       int
-	// MaxInputPixels / MaxImageDimension 是输入图像解码尺寸上限（防解压炸弹）。
+	// MaxInputPixels / MaxImageDimension are the input image decode size limits (decompression bomb protection).
 	MaxInputPixels    int
 	MaxImageDimension int
 	Prefetch          int
-	BackendName       string // 写入 Meta.Backend
-	ModelName         string // 写入 Meta.Model
+	BackendName       string // written to Meta.Backend
+	ModelName         string // written to Meta.Model
 	Logger            *slog.Logger
 
-	// SingleStage 关闭两阶段流程，退回整页 "Text Recognition:"。
+	// SingleStage disables the two-stage flow and falls back to whole-page "Text Recognition:".
 	SingleStage bool
-	// RenderDPI 是 PDF 渲染 DPI（MinerU 默认 200）。
+	// RenderDPI is the PDF render DPI (MinerU default 200).
 	RenderDPI int
-	// RenderMaxEdge 是渲染图像长边上限（MinerU 默认 3500px）。
+	// RenderMaxEdge is the rendered image long-edge limit (MinerU default 3500px).
 	RenderMaxEdge int
-	// LayoutImageSize 是布局检测输入边长（MinerU 默认 1036）。
+	// LayoutImageSize is the layout detection input edge length (MinerU default 1036).
 	LayoutImageSize int
-	// MinImageEdge / MaxImageEdgeRatio 是区域裁剪图的短边下限与最大长短边比。
+	// MinImageEdge / MaxImageEdgeRatio are the short-edge lower bound and max aspect ratio for region crops.
 	MinImageEdge      int
 	MaxImageEdgeRatio float64
-	// ImageAnalysis 打开 image/chart 的 "Image Analysis:" 识别。
+	// ImageAnalysis enables "Image Analysis:" recognition for image/chart.
 	ImageAnalysis bool
 	// ImageAnalysisImages also runs Image Analysis on generic image blocks.
 	// Default false: only chart blocks are analyzed, so decorative photos and
@@ -95,21 +95,21 @@ type Deps struct {
 	// IncludeChartDetails keeps <details> chart/table payloads in the
 	// markdown (they always remain in structured_content/middle_json).
 	IncludeChartDetails bool
-	// ImageAnalysisMinEdge 是 image/chart 分析裁剪图的短边下限，
-	// 0 表示沿用 MinImageEdge（与上游一致）。
+	// ImageAnalysisMinEdge is the short-edge lower bound for image/chart analysis crops;
+	// 0 means reuse MinImageEdge (consistent with upstream).
 	ImageAnalysisMinEdge int
-	// ImageAnalysisMargin 在 image/chart 裁剪前按块宽高的比例外扩 bbox，
-	// 用于兜住被版面框裁掉的坐标轴/图例；0 表示不外扩（与上游一致）。
+	// ImageAnalysisMargin expands the bbox by a fraction of the block width/height before image/chart cropping,
+	// to catch axes/legends cropped off by the layout box; 0 means no expansion (consistent with upstream).
 	ImageAnalysisMargin float64
-	// 版面清理阈值（默认均与上游一致）。
+	// Layout cleanup thresholds (all defaults consistent with upstream).
 	DedupeIoU                 float64
 	InternalBlockThreshold    float64
 	ImageAnalysisMinBlockSize float64
 	ImageAnalysisMinBlockArea float64
 }
 
-// Service 执行解析任务。Run 可被多个 goroutine 并发调用；
-// 任务并发由 RunConcurrency 约束，推理并发由 Concurrency 信号量约束。
+// Service runs parse jobs. Run may be called concurrently by multiple goroutines;
+// job concurrency is bounded by RunConcurrency, inference concurrency by the Concurrency semaphore.
 type Service struct {
 	deps     Deps
 	sem      chan struct{}
@@ -119,8 +119,8 @@ type Service struct {
 	postOpts mineru.PostOptions
 }
 
-// maxInputPixels 是单张输入图像解码后的像素上限（防解压炸弹）的兜底值；
-// 正常运行时由配置 inference.max_input_pixels 提供。
+// maxInputPixels is the fallback pixel limit after decoding a single input image (decompression bomb protection);
+// in normal operation it is supplied by the inference.max_input_pixels config.
 const (
 	maxInputPixels    = 50_000_000
 	maxImageDimension = 30_000
@@ -203,26 +203,26 @@ type pageResult struct {
 	height   int
 	images   []result.Image
 
-	// 分阶段耗时（毫秒），写入 "page processed" 日志用于定位瓶颈。
+	// Per-stage timings (ms), written to the "page processed" log to locate bottlenecks.
 	pageMS      int64
 	layoutMS    int64
 	recognizeMS int64
-	recognized  int // 区域识别调用数（含 image analysis）
+	recognized  int // number of region recognition calls (including image analysis)
 }
 
-// ParseOptions 控制单次解析。
+// ParseOptions controls a single parse.
 type ParseOptions struct {
-	// PageRange 是 1 起页范围（"1-5,8"、"all"、空=全书）。
-	// 仅 PDF 支持；图片只接受空/"all"/"1"。
+	// PageRange is a 1-based page range ("1-5,8", "all", empty=whole document).
+	// Only PDF is supported; images accept only empty/"all"/"1".
 	PageRange string
-	// MaxPages 限制一次解析实际处理的页数（选中页数）；0=不限制。
-	// API 层用它落实 max_pages_per_file，同时允许大文件通过 page_range 只解析子集。
+	// MaxPages limits the number of pages actually processed in one parse (selected pages); 0=unlimited.
+	// The API layer uses it to enforce max_pages_per_file while allowing large files to parse only a subset via page_range.
 	MaxPages int
-	// OnProgress 在每页完成后回调（done/total 为已处理/总页数）。
+	// OnProgress is called after each page completes (done/total are processed/total pages).
 	OnProgress func(done, total int)
 }
 
-// ParseError 是带对外错误码的解析错误（供 API 映射到错误信封）。
+// ParseError is a parse error carrying an external error code (for the API to map onto the error envelope).
 type ParseError struct {
 	Code    string
 	Message string
@@ -234,8 +234,8 @@ func parseErr(code, format string, args ...any) error {
 	return &ParseError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// Run 同步执行任务全程并把结果写入 jobs（供 parse-cli 使用）。
-// 返回值仅用于日志；任务成败一律体现在 job 状态上。
+// Run synchronously executes the whole job and writes the result to jobs (used by parse-cli).
+// The return value is only for logging; job success/failure is always reflected in the job status.
 func (s *Service) Run(jobID, filename string, data []byte) error {
 	ctx := s.deps.Jobs.Ctx(jobID)
 	if ctx == nil {
@@ -249,7 +249,7 @@ func (s *Service) Run(jobID, filename string, data []byte) error {
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err() // 任务已被取消，状态由 Cancel 写入
+			return ctx.Err() // job already canceled; status is written by Cancel
 		}
 		code := "internal"
 		if pe, ok := err.(*ParseError); ok && pe.Code != "" {
@@ -265,8 +265,8 @@ func (s *Service) Run(jobID, filename string, data []byte) error {
 	return nil
 }
 
-// Parse 在调用方 ctx 下执行一次完整解析，返回结果文档。
-// 可被多个 goroutine 并发调用；任务级并发由 runSem 约束。
+// Parse runs a full parse under the caller's ctx and returns the result document.
+// It may be called concurrently by multiple goroutines; job-level concurrency is bounded by runSem.
 func (s *Service) Parse(ctx context.Context, filename string, data []byte, opts ParseOptions) (*result.Document, error) {
 	select {
 	case s.runSem <- struct{}{}:
@@ -277,7 +277,7 @@ func (s *Service) Parse(ctx context.Context, filename string, data []byte, opts 
 	return s.parseDocument(ctx, filename, data, opts)
 }
 
-// parseDocument 执行渲染→逐页处理→组装结果（调用方已持有 runSem）。
+// parseDocument performs render→per-page processing→result assembly (the caller already holds runSem).
 func (s *Service) parseDocument(ctx context.Context, filename string, data []byte, opts ParseOptions) (*result.Document, error) {
 	maxPixels := s.deps.MaxInputPixels
 	if maxPixels <= 0 {
@@ -290,8 +290,8 @@ func (s *Service) parseDocument(ctx context.Context, filename string, data []byt
 	runCtx, cancelRun := context.WithCancel(ctx)
 	var waitRender func()
 	var closer func()
-	// 停机顺序：先取消 → 等渲染 goroutine 退出 → 再关文档，
-	// 保证 Close 不与进行中的 RenderPage 竞态（pdfium 实例非并发安全）。
+	// Shutdown order: cancel first → wait for the render goroutine to exit → then close the document,
+	// ensuring Close does not race with an in-flight RenderPage (pdfium instances are not concurrency-safe).
 	defer func() {
 		cancelRun()
 		if waitRender != nil {
@@ -335,7 +335,7 @@ func (s *Service) parseDocument(ctx context.Context, filename string, data []byt
 			"selected_pages", total, "page_range", opts.PageRange)
 		pagesCh, waitRender = s.renderPipeline(runCtx, doc, selected)
 	} else {
-		// 解压炸弹防线：先看头部尺寸，再真正解码
+		// Decompression bomb defense: check the header dimensions first, then actually decode
 		icfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			return nil, parseErr("unsupported_type",
@@ -363,21 +363,21 @@ func (s *Service) parseDocument(ctx context.Context, filename string, data []byt
 		pagesCh = ch
 	}
 
-	// 页面级流水：PageConcurrency>1 时下一页的布局检测与上一页的区域识别重叠，
-	// 后端能同时看到多页的请求（合批更满）。结果按页序组装，输出与串行一致。
+	// Page-level pipeline: when PageConcurrency>1, the next page's layout detection overlaps the previous page's region recognition,
+	// so the backend can see requests from multiple pages at once (fuller batching). Results are assembled in page order, matching serial output.
 	//
-	// 失败隔离分两档：
-	//   - 渲染失败、页超时：整份文档立即终止（渲染池/后端已经不可用，
-	//     继续跑只会产出更多坏页）；
-	//   - 单页处理失败：留一个空页 + 告警继续，只有失败页数超过容忍上限
-	//     （或全部失败）才终止。41 页里坏 1 页，不该让另外 40 页作废。
+	// Failure isolation has two tiers:
+	//   - render failure, page timeout: the whole document terminates immediately (the render pool/backend is already
+	//     unavailable, continuing would only produce more bad pages);
+	//   - single-page processing failure: leave an empty page + warning and continue; terminate only when the failed
+	//     page count exceeds the tolerance limit (or all pages fail). 1 bad page out of 41 should not invalidate the other 40.
 	var (
 		wg        sync.WaitGroup
 		mu        sync.Mutex
-		fatalErr  error // 渲染失败/页超时：终止整份文档
-		fatalPage = -1  // 出错页下标；-1 表示渲染阶段失败
-		failCount int   // 已隔离的失败页数
-		firstFail error // 第一个被隔离的页面错误（汇总进最终错误/告警）
+		fatalErr  error // render failure/page timeout: terminate the whole document
+		fatalPage = -1  // index of the failing page; -1 means the render stage failed
+		failCount int   // number of isolated failed pages
+		firstFail error // first isolated page error (aggregated into the final error/warning)
 		failPage  = -1
 		done      atomic.Int32
 		submitted int
@@ -423,7 +423,7 @@ submit:
 			pr, err := s.processPage(runCtx, rp.index, rp.img)
 			if err != nil {
 				if runCtx.Err() != nil {
-					return // 用户取消：Run 会返回 ctx.Err()，不必记成页面失败
+					return // user canceled: Run will return ctx.Err(), no need to record a page failure
 				}
 				if errors.Is(err, context.DeadlineExceeded) {
 					mu.Lock()
@@ -435,7 +435,7 @@ submit:
 					cancelRun()
 					return
 				}
-				// 单页失败：留空页 + 告警，继续处理其它页。
+				// Single-page failure: leave an empty page + warning and continue processing other pages.
 				ib := rp.img.Bounds()
 				pr = pageResult{
 					width:    ib.Dx(),
@@ -490,8 +490,8 @@ submit:
 		return nil, ctx.Err()
 	}
 
-	// 容忍少量坏页：max(2, 页数的 10%)。超过上限或全部失败才判整份失败，
-	// 否则把失败汇总成文档级告警，其余页照常输出。
+	// Tolerate a few bad pages: max(2, 10% of pages). Fail the whole document only when the limit is exceeded or all pages fail;
+	// otherwise aggregate the failures into a document-level warning and output the remaining pages as usual.
 	maxFailedPages := submitted / 10
 	if maxFailedPages < 2 {
 		maxFailedPages = 2
@@ -517,7 +517,7 @@ submit:
 		mdParts  = make([]string, 0, submitted)
 	)
 	if pageFailWarning != "" {
-		// 放在最前面：客户端先看到"有页失败"，再看逐页明细。
+		// Put it first: the client sees "some pages failed" before the per-page details.
 		warnings = append(warnings, pageFailWarning)
 	}
 	for i := 0; i < submitted; i++ {
@@ -562,7 +562,7 @@ submit:
 	return doc, nil
 }
 
-// processPage 在单页超时内执行 MinerU 两阶段处理（或回退单阶段）。
+// processPage runs MinerU two-stage processing within the per-page timeout (or falls back to single-stage).
 func (s *Service) processPage(ctx context.Context, index int, img image.Image) (pageResult, error) {
 	pageCtx, cancel := context.WithTimeout(ctx, s.deps.PerPageTimeout)
 	defer cancel()
@@ -581,8 +581,8 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 		if !errors.Is(err, infer.ErrPartialOutput) {
 			return pageResult{}, err
 		}
-		// 有损成功：用已经生成的那部分布局。若解析不出块，下面的空布局
-		// 回退会兜住（整页识别），页面仍然有内容。
+		// Partial success: use the layout part already generated. If blocks cannot be parsed, the empty-layout
+		// fallback below handles it (whole-page recognition), so the page still has content.
 		pr.warnings = append(pr.warnings,
 			"layout detection truncated (backend resource limit)")
 	}
@@ -595,7 +595,7 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 		"input", fmt.Sprintf("%dx%d", lb.Dx(), lb.Dy()),
 		"output_chars", len(layoutOut), "warnings", len(warns))
 	if len(blocks) == 0 {
-		// 模型未按记号流输出（或输出为空）：回退整页识别，保证任务可用。
+		// The model did not emit a token stream (or output was empty): fall back to whole-page recognition to keep the job usable.
 		s.log.Warn("layout detection unavailable; falling back to whole-page recognition",
 			"page", index+1, "output_chars", len(layoutOut))
 		pr.warnings = append(pr.warnings,
@@ -608,17 +608,17 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 	s.log.Debug("blocks prepared", "page", index+1, "blocks", len(blocks),
 		"filtered", sourceBlocks-len(blocks), "to_recognize", len(tasks))
 
-	// 区域识别并发提交：后端按多序列合批解码，同时在途的请求越多单批越划算。
-	// 并发度由 inference.concurrency 信号量约束（recognize 里限流）；
-	// 结果按 tasks 下标回收，保证输出顺序与串行时完全一致。
+	// Region recognition submitted concurrently: the backend batches decode across multiple sequences, so more requests in flight
+	// make each batch more efficient. Concurrency is bounded by the inference.concurrency semaphore (throttled in recognize);
+	// results are collected by tasks index, guaranteeing output order identical to serial execution.
 	//
-	// 块之间互相隔离：某个块失败（或后端因资源问题只交回半截）不会连坐同页
-	// 其它块。只有整页所有区域都失败时，这一页才算失败，交给页面级隔离。
+	// Blocks are isolated from each other: one block failing (or the backend returning only half due to resource issues) does not
+	// affect other blocks on the same page. The page counts as failed only when all regions on it fail, handled by page-level isolation.
 	type blockOut struct {
 		content string
 		durMS   int64
 		warn    string
-		skip    bool // 空裁剪：该块不产出内容，不计为失败
+		skip    bool // empty crop: this block produces no content and does not count as a failure
 		err     error
 	}
 	outs := make([]blockOut, len(tasks))
@@ -653,7 +653,7 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 				return
 			}
 			if err != nil {
-				// 有损成功：用已生成的内容，记一条告警。
+				// Partial success: use the content already generated and record a warning.
 				outs[i].warn = fmt.Sprintf("%s block output truncated (backend resource limit)", blk.Type)
 			}
 			if task.Task == prompt.ImageAnalysis {
@@ -674,7 +674,7 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 	}
 	wg.Wait()
 	if err := pageCtx.Err(); err != nil {
-		// 页超时 / 整份取消：不是单块能解决的问题，交给上层。
+		// Page timeout / whole-document cancel: not something a single block can solve; hand it to the upper layer.
 		return pageResult{}, err
 	}
 	failed := 0
@@ -695,7 +695,7 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 			"type", blk.Type, "bbox", blk.BBox, "error", outs[i].err)
 	}
 	if len(tasks) > 0 && failed == len(tasks) {
-		// 所有区域都失败：这一页确实没有可用内容，由页面级隔离决定去留。
+		// All regions failed: this page truly has no usable content; page-level isolation decides whether it stays.
 		return pageResult{}, firstErr
 	}
 	for i := range outs {
@@ -714,8 +714,8 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 	}
 
 	blocks = mineru.PostProcess(blocks, s.postOpts)
-	// 后处理会把 pure_table/pure_formula 的图像块改判为表格/公式，
-	// 因此抽取素材放在后处理之后：只为最终仍是 image/chart 的块保存图片。
+	// Post-processing reclassifies pure_table/pure_formula image blocks into tables/formulas,
+	// so asset extraction happens after post-processing: save images only for blocks still image/chart in the end.
 	pr.images = s.extractImages(img, blocks)
 	pr.markdown = mineru.MarkdownWithOptions(blocks, mineru.MarkdownOptions{
 		IncludeChartDetails: s.deps.IncludeChartDetails,
@@ -728,7 +728,7 @@ func (s *Service) processPage(ctx context.Context, index int, img image.Image) (
 	return pr, nil
 }
 
-// expandBBox 按块宽高的比例向四周外扩归一化 bbox，结果限制在 [0,1]。
+// expandBBox expands the normalized bbox outward by a fraction of the block width/height, clamped to [0,1].
 func expandBBox(bbox [4]float64, margin float64) [4]float64 {
 	if margin <= 0 {
 		return bbox
@@ -750,8 +750,8 @@ func expandBBox(bbox [4]float64, margin float64) [4]float64 {
 	}
 }
 
-// extractImages 为 image/chart 块裁剪原始图片，按内容哈希命名
-// （sha256.jpg），并把文件名写回版面块供 Markdown 输出 ![](images/<name>)。
+// extractImages crops the original image for image/chart blocks, naming them by content hash
+// (sha256.jpg), and writes the filename back to the layout block for markdown output ![](images/<name>).
 func (s *Service) extractImages(page image.Image, blocks []mineru.Block) []result.Image {
 	var out []result.Image
 	for i := range blocks {
@@ -775,7 +775,7 @@ func (s *Service) extractImages(page image.Image, blocks []mineru.Block) []resul
 	return out
 }
 
-// processSingleStage 是回退路径：整页按像素预算预处理后直接识别为 markdown。
+// processSingleStage is the fallback path: preprocess the whole page under the pixel budget, then recognize it directly as markdown.
 func (s *Service) processSingleStage(ctx context.Context, index int, img image.Image, pr pageResult) (pageResult, error) {
 	start := time.Now()
 	prepared := imaging.Prepare(img, s.deps.MaxPixels)
@@ -799,8 +799,8 @@ func (s *Service) processSingleStage(ctx context.Context, index int, img image.I
 	return pr, nil
 }
 
-// renderPipeline 按给定页下标以 prefetch 缓冲并发渲染页图像；
-// 返回的 wait 等待渲染 goroutine 退出。
+// renderPipeline concurrently renders page images for the given page indexes with a prefetch buffer;
+// the returned wait waits for the render goroutine to exit.
 func (s *Service) renderPipeline(ctx context.Context, doc Doc, indexes []int) (<-chan renderedPage, func()) {
 	ch := make(chan renderedPage, s.deps.Prefetch)
 	var wg sync.WaitGroup
@@ -834,8 +834,8 @@ func (s *Service) renderPipeline(ctx context.Context, doc Doc, indexes []int) (<
 	return ch, wg.Wait
 }
 
-// renderPage 按 MinerU 规则确定渲染尺寸：scale = dpi/72，
-// 若长边 * scale 超过 maxRenderEdge 则改用 maxRenderEdge/长边。
+// renderPage determines the render size per MinerU rules: scale = dpi/72,
+// and if long edge * scale exceeds maxRenderEdge, uses maxRenderEdge/long edge instead.
 func (s *Service) renderPage(ctx context.Context, doc Doc, i int) (image.Image, error) {
 	wpt, hpt, err := doc.PageSize(i)
 	if err != nil {
@@ -858,17 +858,17 @@ func (s *Service) renderPage(ctx context.Context, doc Doc, i int) (image.Image, 
 	return doc.RenderPage(ctx, i, w, h)
 }
 
-// recognizeRetryDelay 是识别失败后重试前的等待：模型侧偶发失败（KV 耗尽、
-// 单次解码出错）后端需要一点时间回收状态，稍等再提交比立刻重试成功率高。
+// recognizeRetryDelay is the wait before retrying after a recognition failure: occasional model-side failures (KV exhaustion,
+// a single decode error) need a moment for the backend to reclaim state; a short wait succeeds more often than an immediate retry.
 const recognizeRetryDelay = 200 * time.Millisecond
 
-// recognize 在信号量约束下执行一次 VLM 识别（超时由页级 ctx 控制）。
+// recognize runs one VLM recognition under the semaphore constraint (timeout controlled by the page-level ctx).
 //
-// 一次失败就重试一次：单页里几十个块，任何一个块失败都会让这一页少一块内容；
-// 重试的代价远小于丢掉内容。确定性错误（prompt 超预算、任务取消）会立刻再次
-// 失败，不会放大耗时。infer.ErrPartialOutput 是资源受限下的"有损成功"：后端
-// 已经把生成到一半的内容交回来了，重试既救不回那半截，又要再花一次前填，
-// 因此直接返回，由调用方按告警处理。
+// Retry once after a failure: dozens of blocks per page, and any block failing loses content for that page;
+// the cost of a retry is far less than dropping content. Deterministic errors (prompt over budget, task canceled) fail again
+// immediately and do not inflate latency. infer.ErrPartialOutput is a "partial success" under resource limits: the backend
+// has already returned the half-generated content; a retry cannot recover that half and would spend another prefill,
+// so it returns directly and the caller handles it as a warning.
 func (s *Service) recognize(ctx context.Context, img image.Image, task prompt.Task) (string, error) {
 	out, err := s.recognizeOnce(ctx, img, task)
 	if err == nil || errors.Is(err, infer.ErrPartialOutput) || ctx.Err() != nil ||
@@ -888,7 +888,7 @@ func (s *Service) recognize(ctx context.Context, img image.Image, task prompt.Ta
 	return out, nil
 }
 
-// recognizeOnce 在信号量约束下执行一次 VLM 识别。
+// recognizeOnce runs one VLM recognition under the semaphore constraint.
 func (s *Service) recognizeOnce(ctx context.Context, img image.Image, task prompt.Task) (string, error) {
 	select {
 	case s.sem <- struct{}{}:
@@ -899,7 +899,7 @@ func (s *Service) recognizeOnce(ctx context.Context, img image.Image, task promp
 	return s.deps.Backend.Recognize(ctx, img, task)
 }
 
-// fail 写入失败状态（任务已取消时静默跳过）。
+// fail writes the failure status (silently skipped if the job is already canceled).
 func (s *Service) fail(ctx context.Context, jobID, code, message string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()

@@ -120,10 +120,10 @@ func TestMarkdownMergePrev(t *testing.T) {
 		{
 			name: "cjk no space",
 			blocks: []Block{
-				{Type: TypeText, Content: "你好"},
-				{Type: TypeText, Content: "世界", MergePrev: true},
+				{Type: TypeText, Content: "\u4f60\u597d"},
+				{Type: TypeText, Content: "\u4e16\u754c", MergePrev: true},
 			},
-			want: "你好世界",
+			want: "\u4f60\u597d\u4e16\u754c",
 		},
 		{
 			name: "separate blocks join with blank line",
@@ -154,7 +154,7 @@ func TestPrepareExtractSkipsContainersAndImages(t *testing.T) {
 	if len(kept) != 5 {
 		t.Fatalf("kept = %d", len(kept))
 	}
-	// 默认 image_analysis=false：只识别 table 与 text。
+	// Default image_analysis=false: only table and text are recognized.
 	if len(tasks) != 2 {
 		t.Fatalf("tasks = %+v, want 2", tasks)
 	}

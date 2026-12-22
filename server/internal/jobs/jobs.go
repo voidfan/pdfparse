@@ -1,8 +1,8 @@
-// Package jobs 提供解析任务的内存任务表、状态机与取消传播。
+// Package jobs provides the in-memory job table, state machine, and cancellation propagation for parse jobs.
 //
-// 状态机：queued → running → succeeded | failed | canceled；
-// queued/running 可被 Cancel 打断（关联 ctx 同步取消）。
-// MVP 为内存实现；Store 接口预留 SQLite/Redis 替换点。
+// State machine: queued → running → succeeded | failed | canceled;
+// queued/running can be interrupted by Cancel (the associated ctx is canceled synchronously).
+// MVP is an in-memory implementation; the Store interface reserves the SQLite/Redis replacement point.
 package jobs
 
 import (
@@ -16,7 +16,7 @@ import (
 	"mineru/server/internal/result"
 )
 
-// Status 是任务状态。
+// Status is the job status.
 type Status string
 
 const (
@@ -27,13 +27,13 @@ const (
 	StatusCanceled  Status = "canceled"
 )
 
-// Progress 是页级进度。
+// Progress is page-level progress.
 type Progress struct {
 	PagesTotal int `json:"pages_total"`
 	PagesDone  int `json:"pages_done"`
 }
 
-// APIError 是对外错误信封内容。
+// APIError is the content of the external error envelope.
 type APIError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -41,21 +41,21 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.Code + ": " + e.Message }
 
-// Job 是一次解析任务。
+// Job is a single parse job.
 type Job struct {
 	ID        string           `json:"task_id"`
 	Filename  string           `json:"-"`
-	Mode      string           `json:"-"` // auto|markdown|json|both（响应字段过滤）
+	Mode      string           `json:"-"` // auto|markdown|json|both (response field filtering)
 	Status    Status           `json:"status"`
 	Progress  Progress         `json:"progress"`
 	Result    *result.Document `json:"result,omitempty"`
 	Err       *APIError        `json:"error,omitempty"`
 	CreatedAt time.Time        `json:"-"`
-	// FinishedAt 是进入终态的时刻（TTL 清理依据）。
+	// FinishedAt is the moment the job entered a terminal state (basis for TTL cleanup).
 	FinishedAt time.Time `json:"-"`
 }
 
-// Store 是任务持久化抽象（MVP：MemoryStore）。
+// Store is the job persistence abstraction (MVP: MemoryStore).
 type Store interface {
 	Put(job *Job) error
 	Get(id string) (*Job, bool)
@@ -63,7 +63,7 @@ type Store interface {
 	Delete(id string)
 }
 
-// MemoryStore 是加锁的内存任务表。
+// MemoryStore is a locked in-memory job table.
 type MemoryStore struct {
 	mu   sync.RWMutex
 	jobs map[string]*Job
@@ -112,7 +112,7 @@ func (s *MemoryStore) Delete(id string) {
 	delete(s.jobs, id)
 }
 
-// Manager 在 Store 之上提供状态机转换与取消传播。
+// Manager provides state machine transitions and cancellation propagation on top of Store.
 type Manager struct {
 	store   Store
 	mu      sync.Mutex
@@ -129,11 +129,11 @@ func NewManager() *Manager {
 	}
 }
 
-// Create 登记新任务（queued），返回其副本。
+// Create registers a new job (queued) and returns a copy of it.
 func (m *Manager) Create(filename string) *Job {
 	id := fmt.Sprintf("t_%d_%d", time.Now().UnixNano(), m.seq.Add(1))
 	job := &Job{ID: id, Filename: filename, Status: StatusQueued, CreatedAt: time.Now()}
-	// 先建 ctx 再入库，保证 Get 后 Ctx 一定可用
+	// create the ctx before storing, ensuring Ctx is always available after Get
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	m.ctxs[id] = ctx
@@ -144,17 +144,17 @@ func (m *Manager) Create(filename string) *Job {
 	return &cp
 }
 
-// Get 返回任务副本。
+// Get returns a copy of the job.
 func (m *Manager) Get(id string) (*Job, bool) { return m.store.Get(id) }
 
-// Ctx 返回任务的取消上下文；未知任务返回 nil。
+// Ctx returns the job's cancellation context; nil for an unknown job.
 func (m *Manager) Ctx(id string) context.Context {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.ctxs[id]
 }
 
-// SetMode 记录响应字段过滤模式（both|markdown|json）。
+// SetMode records the response field filtering mode (both|markdown|json).
 func (m *Manager) SetMode(id, mode string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -166,12 +166,12 @@ func (m *Manager) SetMode(id, mode string) {
 	_ = m.store.Put(j)
 }
 
-// MarkRunning queued → running。
+// MarkRunning queued → running.
 func (m *Manager) MarkRunning(id string) error {
 	return m.transition(id, StatusRunning, func(j *Job) {})
 }
 
-// SetProgress 更新页进度（仅 running 有意义，但 queued 也允许写入 total）。
+// SetProgress updates page progress (only meaningful when running, but writing total is also allowed while queued).
 func (m *Manager) SetProgress(id string, total, done int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -183,19 +183,19 @@ func (m *Manager) SetProgress(id string, total, done int) {
 	_ = m.store.Put(j)
 }
 
-// Succeed running → succeeded。
+// Succeed running → succeeded.
 func (m *Manager) Succeed(id string, doc *result.Document) error {
 	return m.transition(id, StatusSucceeded, func(j *Job) { j.Result = doc })
 }
 
-// Fail queued/running → failed。
+// Fail queued/running → failed.
 func (m *Manager) Fail(id string, code, message string) error {
 	return m.transition(id, StatusFailed, func(j *Job) {
 		j.Err = &APIError{Code: code, Message: message}
 	})
 }
 
-// Cancel 取消 queued/running 任务并触发其 ctx；已结束任务返回 false。
+// Cancel cancels a queued/running job and triggers its ctx; returns false for a finished job.
 func (m *Manager) Cancel(id string) bool {
 	m.mu.Lock()
 	cancel := m.cancels[id]
@@ -211,7 +211,7 @@ func (m *Manager) Cancel(id string) bool {
 	if err != nil {
 		return false
 	}
-	cancel() // transition 已清理注册项，这里触发取消本身
+	cancel() // transition already cleaned up the registration; this triggers the cancellation itself
 	return true
 }
 
@@ -227,7 +227,7 @@ func (m *Manager) transition(id string, to Status, mutate func(*Job)) error {
 	}
 	mutate(j)
 	j.Status = to
-	// 终态自动释放取消资源并记录完成时刻
+	// Terminal states automatically release cancellation resources and record the completion time
 	if to == StatusSucceeded || to == StatusFailed || to == StatusCanceled {
 		j.FinishedAt = time.Now()
 		m.cleanupLocked(id)
@@ -240,7 +240,7 @@ func validTransition(from, to Status) bool {
 	case StatusRunning:
 		return from == StatusQueued
 	case StatusSucceeded:
-		return from == StatusRunning // 成功必须经过 running
+		return from == StatusRunning // success must go through running
 	case StatusFailed, StatusCanceled:
 		return from == StatusQueued || from == StatusRunning
 	default:
@@ -248,16 +248,16 @@ func validTransition(from, to Status) bool {
 	}
 }
 
-// cleanupLocked 释放 ctx/cancel；调用方必须持有 m.mu。
+// cleanupLocked releases ctx/cancel; the caller must hold m.mu.
 func (m *Manager) cleanupLocked(id string) {
 	if cancel, ok := m.cancels[id]; ok {
-		cancel() // 幂等；确保派生资源释放
+		cancel() // idempotent; ensures derived resources are released
 		delete(m.cancels, id)
 	}
 	delete(m.ctxs, id)
 }
 
-// CancelAll 取消所有活动任务（优雅停机用），返回成功取消的数量。
+// CancelAll cancels all active jobs (for graceful shutdown) and returns the number successfully canceled.
 func (m *Manager) CancelAll() int {
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.ctxs))
@@ -275,8 +275,8 @@ func (m *Manager) CancelAll() int {
 	return n
 }
 
-// Cleanup 删除进入终态超过 retention 的任务，返回删除数量。
-// 由后台 janitor 定期调用，防止内存任务表无界增长。
+// Cleanup deletes jobs that entered a terminal state longer than retention ago and returns the number deleted.
+// Called periodically by the background janitor to prevent the in-memory job table from growing without bound.
 func (m *Manager) Cleanup(retention time.Duration, now time.Time) int {
 	n := 0
 	for _, j := range m.store.All() {

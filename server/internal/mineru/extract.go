@@ -2,20 +2,20 @@ package mineru
 
 import "mineru/server/internal/prompt"
 
-// CropTask 表示一个需要裁剪出来单独识别的版面块。
+// CropTask represents a layout block that must be cropped for separate recognition.
 type CropTask struct {
-	Index int         // 在 PrepareExtract 返回的 blocks 中的下标
-	Task  prompt.Task // 该块使用的 MinerU 提示词
+	Index int         // Index into the blocks returned by PrepareExtract
+	Task  prompt.Task // MinerU prompt used for this block
 }
 
-// PrepareExtract 复现 MinerUClient.prepare_for_extract 的块筛选逻辑：
+// PrepareExtract reproduces the block selection logic of MinerUClient.prepare_for_extract:
 //
-//   - 删除被 image/chart/image_block 覆盖的 image_caption（标题随图分析输出）
-//   - list / equation_block / image_block 不裁剪识别
-//   - image/chart 默认不识别；开启 image_analysis 后仅识别独立且足够大的图
-//   - 其余块按类型选择 Table/Formula/Text Recognition 提示词
+//   - drop image_caption covered by image/chart/image_block (the caption is output with image analysis)
+//   - list / equation_block / image_block are not cropped for recognition
+//   - image/chart are not recognized by default; with image_analysis on, only standalone and large enough images are recognized
+//   - remaining blocks choose Table/Formula/Text Recognition prompts by type
 //
-// 返回筛选后的块列表（顺序保持）与裁剪识别任务。
+// Returns the filtered block list (order preserved) and crop recognition tasks.
 func PrepareExtract(blocks []Block, opts Options) ([]Block, []CropTask) {
 	opts = opts.withDefaults()
 	threshold := opts.InternalBlockThreshold

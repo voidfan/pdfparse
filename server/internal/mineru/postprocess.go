@@ -18,25 +18,25 @@ var (
 	reTag = regexp.MustCompile(`<[^>]*>`)
 )
 
-// PostOptions 对应 mineru-vl-utils MinerUClient 的后处理开关。
+// PostOptions corresponds to mineru-vl-utils MinerUClient post-processing switches.
 type PostOptions struct {
-	Simple              bool // simple_post_process：只做表格/图像与占位清理
+	Simple              bool // simple_post_process: only table/image handling and placeholder cleanup
 	HandleEquationBlock bool
 	AbandonList         bool
 	AbandonParatext     bool
-	// EnableTableFormulaEqWrap 打开后把表格内 \(..\)/\[..\] 包成 <eq>…</eq>。
+	// EnableTableFormulaEqWrap wraps \(..\)/\[..\] inside tables as <eq>…</eq> when enabled.
 	EnableTableFormulaEqWrap bool
 }
 
-// DefaultPostOptions 返回上游默认值（simple_post_process=False,
-// handle_equation_block=True）。AbandonParatext 打开以对齐 MinerU renderer
-// 的 DEFAULT 展示模式：隐藏页眉/页脚/页码/侧栏/脚注等页面辅助块。
+// DefaultPostOptions returns upstream defaults (simple_post_process=False,
+// handle_equation_block=True). AbandonParatext is enabled to match MinerU renderer's
+// DEFAULT display mode: hide page furniture such as headers/footers/page numbers/asides/footnotes.
 func DefaultPostOptions() PostOptions {
 	return PostOptions{HandleEquationBlock: true, AbandonParatext: true}
 }
 
-// PostProcess 执行 MinerU 的确定性后处理：OTSL→HTML、图像分析归类、
-// list_item→text、[Non-Text] 占位清理、公式修复与 equation_block 合并。
+// PostProcess performs MinerU's deterministic post-processing: OTSL→HTML, image analysis classification,
+// list_item→text, [Non-Text] placeholder cleanup, formula fixes, and equation_block merging.
 func PostProcess(blocks []Block, opts PostOptions) []Block {
 	blocks = simpleProcess(blocks, opts.EnableTableFormulaEqWrap)
 
@@ -88,17 +88,17 @@ func PostProcess(blocks []Block, opts PostOptions) []Block {
 		out = append(out, b)
 	}
 	for i := range out {
-		// 代码块里的 \( \) 是源码，不是公式定界符；空白也要保留。
+		// \( \) inside code blocks is source code, not formula delimiters; whitespace must also be preserved.
 		if out[i].Type == TypeCode || out[i].Type == TypeAlgorithm {
 			continue
 		}
 		switch out[i].Type {
 		case TypeTable, TypeEquation, TypeFormulaNumber, TypeList,
 			TypeImage, TypeChart, TypeImageBlock, TypeEquationBlock:
-			// 表格/公式/列表/图片内容里的空白可能有对齐或缩进语义。
+			// Whitespace in table/formula/list/image content may carry alignment or indentation meaning.
 		default:
-			// 模型常在行内公式两侧多吐空格（"of  $x$  single"），
-			// MinerU 渲染结果是单空格，这里统一压缩。
+			// The model often emits extra spaces around inline formulas ("of  $x$  single");
+			// MinerU's rendered output uses a single space, so compress uniformly here.
 			out[i].Content = collapseSpaces(out[i].Content)
 		}
 		out[i].Content = normalizeLatexDelimiters(out[i].Content)
@@ -106,7 +106,7 @@ func PostProcess(blocks []Block, opts PostOptions) []Block {
 	return out
 }
 
-// wrapChartDetails 按 MinerU renderer 的格式把图表分析结果包进折叠块：
+// wrapChartDetails wraps chart analysis output in a collapsible block per MinerU renderer's format:
 //
 //	<details>
 //	<summary>line</summary>
@@ -125,8 +125,8 @@ func wrapChartDetails(subType, content string) string {
 	return "<details>\n<summary>" + subType + "</summary>\n\n" + content + "\n</details>"
 }
 
-// canonicalChartSubType 把图像分析模型给出的长标签归一为 MinerU 的短名称：
-// "line chart" → "line"、"scatterplot" → "scatter"。未知标签原样保留。
+// canonicalChartSubType normalizes long labels from the image analysis model to MinerU's short names:
+// "line chart" → "line", "scatterplot" → "scatter". Unknown labels are kept as-is.
 func canonicalChartSubType(subType string) string {
 	s := strings.ToLower(strings.TrimSpace(reTag.ReplaceAllString(subType, "")))
 	s = strings.ReplaceAll(s, "_", " ")
@@ -143,7 +143,7 @@ func canonicalChartSubType(subType string) string {
 	return s
 }
 
-// collapseSpaces 把连续空格/制表符压成一个（不跨行，保留换行）。
+// collapseSpaces compresses runs of spaces/tabs to one (not across lines; newlines preserved).
 func collapseSpaces(s string) string {
 	if !strings.Contains(s, "  ") && !strings.ContainsRune(s, '\t') {
 		return s
@@ -151,8 +151,8 @@ func collapseSpaces(s string) string {
 	return reSpaces.ReplaceAllString(s, " ")
 }
 
-// normalizeLatexDelimiters 把模型原生的 \(..\)/\[..\] 统一为 MinerU 默认的
-// $..$ / $$..$$ 定界符（与旧版服务输出一致）。
+// normalizeLatexDelimiters converts the model's native \(..\)/\[..\] to MinerU's default
+// $..$ / $$..$$ delimiters (consistent with legacy service output).
 func normalizeLatexDelimiters(s string) string {
 	if !strings.Contains(s, `\(`) && !strings.Contains(s, `\[`) {
 		return s
@@ -207,8 +207,8 @@ func simpleProcess(blocks []Block, wrapTableEq bool) []Block {
 	return blocks
 }
 
-// wrapTableFormulaDelimiters 把表格内容中 \(..\)/\[..\] 包成 <eq>…</eq>，
-// 已在 <eq>…</eq> 内的片段跳过。
+// wrapTableFormulaDelimiters wraps \(..\)/\[..\] in table content as <eq>…</eq>,
+// skipping fragments already inside <eq>…</eq>.
 func wrapTableFormulaDelimiters(content string) string {
 	locs := reEqTag.FindAllStringIndex(content, -1)
 	var sb strings.Builder
@@ -256,8 +256,8 @@ func cleanupNonTextPlaceholder(blocks []Block) []Block {
 	return out
 }
 
-// handleEquationBlock 把覆盖多个 equation 的 equation_block 合并为一个公式
-// （多个 \tag 会降级为括号编号）。
+// handleEquationBlock merges an equation_block covering multiple equations into one formula
+// (multiple \tags degrade to parenthesized numbering).
 func handleEquationBlock(blocks []Block) []Block {
 	var eqBlockIdx, eqIdx []int
 	for i, b := range blocks {
@@ -273,8 +273,8 @@ func handleEquationBlock(blocks []Block) []Block {
 	for _, bi := range eqBlockIdx {
 		var covered []int
 		for _, ei := range eqIdx {
-			// 与上游 equation_block._bbox_cover_ratio 一致：
-			// 交集 / 公式框面积（equation_block 覆盖了多少公式）。
+			// Consistent with upstream equation_block._bbox_cover_ratio:
+			// intersection / formula box area (how much of the formula the equation_block covers).
 			if bboxCoverRatio(blocks[ei].BBox, blocks[bi].BBox) > 0.9 {
 				covered = append(covered, ei)
 			}
@@ -340,7 +340,7 @@ func combineEquations(contents []string) string {
 	return sb.String()
 }
 
-// addEquationBrackets 为公式补上块级 \[ … \] 定界符。
+// addEquationBrackets adds block-level \[ … \] delimiters to a formula.
 func addEquationBrackets(content string) string {
 	s := strings.TrimSpace(content)
 	if !strings.HasPrefix(s, `\[`) {

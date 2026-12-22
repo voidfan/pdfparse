@@ -34,7 +34,7 @@ func TestFitToPixelBudgetScalesDown(t *testing.T) {
 	if b.Dx()*b.Dy() > budget {
 		t.Errorf("scaled %dx%d exceeds budget %d", b.Dx(), b.Dy(), budget)
 	}
-	// 长宽比保持（2:3，容差 2%）
+	// Aspect ratio preserved (2:3, tolerance 2%)
 	ratio := float64(b.Dx()) / float64(b.Dy())
 	if diff := ratio - 2.0/3.0; diff > 0.013 || diff < -0.013 {
 		t.Errorf("aspect ratio = %v, want ~0.667", ratio)
@@ -43,10 +43,10 @@ func TestFitToPixelBudgetScalesDown(t *testing.T) {
 
 func TestAlignTo28(t *testing.T) {
 	cases := []struct{ w, h, ww, hh int }{
-		{1036, 1036, 1036, 1036}, // 已是 28 倍数
-		{100, 50, 112, 56},       // 就近取整
-		{10, 10, 28, 28},         // 最小 28
-		{0, 30, 28, 28},          // 非法输入钳到最小
+		{1036, 1036, 1036, 1036}, // already a multiple of 28
+		{100, 50, 112, 56},       // round to nearest
+		{10, 10, 28, 28},         // minimum 28
+		{0, 30, 28, 28},          // invalid input clamped to minimum
 	}
 	for _, c := range cases {
 		w, h := AlignTo28(c.w, c.h)

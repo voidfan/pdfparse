@@ -21,7 +21,7 @@ import (
 	"mineru/server/internal/result"
 )
 
-// jobInputFile 是提交阶段已解析好的输入（源文件视图、内部 blob、URL 或本地路径）。
+// jobInputFile is an input already resolved at submission time (source file view, internal blob, URL, or local path).
 type jobInputFile struct {
 	FileID       *string
 	Name         string
@@ -72,11 +72,11 @@ type jobRecord struct {
 	completed    int
 	failed       int
 	usageCounted bool
-	// jobErr 是任务级错误（如总超时）；文件级错误仍记录在 Files[].Error。
+	// jobErr is a job-level error (such as an overall timeout); file-level errors are still recorded in Files[].Error.
 	jobErr *ErrorDetail
 }
 
-// jobSnapshot 是并发安全的任务状态副本。
+// jobSnapshot is a concurrency-safe copy of job state.
 type jobSnapshot struct {
 	ID         string
 	Fields     jobStatusFields
@@ -334,7 +334,7 @@ func (js *jobStore) run(rec *jobRecord) {
 	js.mu.Unlock()
 }
 
-// finishLocked 计算终态并记录用量（调用方持有 js.mu）。
+// finishLocked computes the terminal state and records usage (the caller holds js.mu).
 func (js *jobStore) finishLocked(rec *jobRecord) {
 	now := time.Now().UTC()
 	rec.FinishedAt = &now
@@ -421,7 +421,7 @@ func jobContext(rec *jobRecord) context.Context {
 	return rec.ctx
 }
 
-// fetchURL 下载 URL 源（流式限制在 max_file_size_bytes 内）。
+// fetchURL downloads a URL source (streaming limited to max_file_size_bytes).
 func (js *jobStore) fetchURL(ctx context.Context, rawURL string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, js.urlFetchTimeout)
 	defer cancel()
@@ -479,7 +479,7 @@ func (js *jobStore) failFile(rec *jobRecord, f *jobFileState, err error) {
 	js.log.Warn("parse job file failed", "job_id", rec.ID, "file", f.Name, "error", err)
 }
 
-// errorDetailFromParse 把解析错误映射为 MinerU 错误信封字段。
+// errorDetailFromParse maps a parse error to MinerU error envelope fields.
 func errorDetailFromParse(err error) ErrorDetail {
 	if errors.Is(err, ErrTooLarge) {
 		return detail("invalid_request_error", "file_too_large", err.Error(), "")
@@ -514,7 +514,7 @@ func resultPageRange(doc *result.Document) string {
 	return mineru.FormatPageRange(indexes)
 }
 
-// writeOutputs 生成请求的产物文件并返回引用。
+// writeOutputs generates the requested output files and returns references.
 func (js *jobStore) writeOutputs(jobID, name string, doc *result.Document, formats []string) (*outputFiles, error) {
 	want := make(map[string]bool, len(formats))
 	for _, f := range formats {
@@ -586,8 +586,8 @@ type structuredDocument struct {
 	Pages    []result.Page `json:"pages"`
 }
 
-// buildDocumentZip 构建自包含产物 zip（SDK 读取其中的 middle_json.json）；
-// 图片素材放在 images/ 下，与 markdown 中的 ![](images/<name>) 引用对应。
+// buildDocumentZip builds a self-contained output zip (the SDK reads middle_json.json from it);
+// image assets go under images/, corresponding to ![](images/<name>) references in the markdown.
 func buildDocumentZip(markdown string, middleJSON, structuredJSON []byte, images []result.Image) ([]byte, error) {
 	buf := new(bytes.Buffer)
 	zw := zip.NewWriter(buf)
@@ -750,8 +750,8 @@ func jobDedupeKey(files []jobInputFile, tier string, formats []string) string {
 	return tier + "|" + strings.Join(parts, ",") + "|" + strings.Join(sortedFormats, ",")
 }
 
-// wait 等待任务到达终态；请求取消或超时都不会影响后台任务。
-// timeout <= 0 表示一直等待（直到完成或请求上下文取消）。
+// wait waits until the job reaches a terminal state; request cancellation or timeout does not affect the background job.
+// timeout <= 0 means wait forever (until completion or request context cancellation).
 func (js *jobStore) wait(ctx context.Context, id string, timeout time.Duration) (jobSnapshot, error) {
 	js.mu.Lock()
 	rec, ok := js.jobs[id]
@@ -935,7 +935,7 @@ func (js *jobStore) usage(accessLevel string) usageResponse {
 	}
 }
 
-// shutdown 停止接单、取消所有活动任务并等待其退出。
+// shutdown stops accepting jobs, cancels all active jobs, and waits for them to exit.
 func (js *jobStore) shutdown(timeout time.Duration) {
 	js.mu.Lock()
 	js.closing = true

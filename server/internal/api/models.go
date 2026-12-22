@@ -1,9 +1,9 @@
-// Package api 实现 MinerU V1 HTTP API（与 mineru-kit api-server 路由和
-// 出入参保持一致）：uploads / files / parse jobs / tasks / file_parse /
-// health / models / tiers / usage。
+// Package api implements the MinerU V1 HTTP API (route and request/response
+// parameters consistent with mineru-kit api-server): uploads / files / parse jobs / tasks / file_parse /
+// health / models / tiers / usage.
 //
-// 同步入口 POST /v1/file_parse 与异步入口 POST /v1/tasks 共用同一任务
-// 存储：task_id 即 job_id，可交叉查询。
+// The synchronous entry POST /v1/file_parse and the asynchronous entry POST /v1/tasks share the same job
+// storage: task_id is job_id, and they can be queried interchangeably.
 package api
 
 import (
@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-// Version 是服务对外的 MinerU 兼容版本号（/v1/health、虚拟模型 id）。
+// Version is the service's external MinerU compatibility version number (/v1/health, virtual model id).
 const Version = "4.0.0"
 
-// 任务与文件状态。
+// Job and file statuses.
 const (
 	jobQueued    = "queued"
 	jobRunning   = "running"
@@ -34,10 +34,10 @@ const (
 	uploadExpired   = "expired"
 )
 
-// 访问级别（本服务无 API Key，恒为 anonymous）。
+// Access level (this service has no API Key, so it is always anonymous).
 const accessAnonymous = "anonymous"
 
-// 本地解析服务的产物格式（MinerU _LOCAL_PARSE_OUTPUT_FORMATS）。
+// Output formats of the local parse service (MinerU _LOCAL_PARSE_OUTPUT_FORMATS).
 var localOutputFormats = []string{"markdown", "middle_json", "structured_content", "zip"}
 
 var localOutputFormatSet = map[string]struct{}{
@@ -52,7 +52,7 @@ var ocrModes = map[string]struct{}{
 	"auto": {}, "txt": {}, "ocr": {},
 }
 
-// ErrorDetail 对齐 MinerU 的 ErrorDetail（code/param 允许为 null）。
+// ErrorDetail aligns with MinerU's ErrorDetail (code/param may be null).
 type ErrorDetail struct {
 	Type    string  `json:"type"`
 	Code    *string `json:"code"`
@@ -77,7 +77,7 @@ func detail(typ, code, message string, param string) ErrorDetail {
 	return d
 }
 
-// ---- 请求 ----
+// ---- requests ----
 
 type createUploadRequest struct {
 	Filename     string        `json:"filename"`
@@ -115,8 +115,8 @@ type jobFileEntry struct {
 	PageRange *string    `json:"page_range"`
 }
 
-// fileSource 是判别联合（type: file_id|url|inline|local）。UnmarshalJSON
-// 按 type 校验字段集合，保持与 Pydantic extra="forbid" 接近的行为。
+// fileSource is a discriminated union (type: file_id|url|inline|local). UnmarshalJSON
+// validates the field set by type, staying close to Pydantic's extra="forbid" behavior.
 type fileSource struct {
 	Type   string
 	FileID string
@@ -175,7 +175,7 @@ func (s *fileSource) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// validationError 是 JSON 解码阶段的结构校验错误。
+// validationError is a structural validation error from the JSON decoding stage.
 type validationError struct {
 	param   string
 	message string
@@ -183,7 +183,7 @@ type validationError struct {
 
 func (e *validationError) Error() string { return e.message }
 
-// ---- 响应：uploads / files ----
+// ---- responses: uploads / files ----
 
 type uploadResponse struct {
 	ID            string            `json:"id"`
@@ -227,7 +227,7 @@ type fileDeletionResponse struct {
 	Deleted bool   `json:"deleted"`
 }
 
-// ---- 响应：jobs / tasks ----
+// ---- responses: jobs / tasks ----
 
 type jobLinks struct {
 	Self   string `json:"self"`
@@ -271,7 +271,7 @@ type jobFileResult struct {
 	Error       *ErrorDetail   `json:"error"`
 }
 
-// jobStatusFields 是 jobs 与 tasks 响应的公共字段。
+// jobStatusFields are the fields shared by job and task responses.
 type jobStatusFields struct {
 	Status        string          `json:"status"`
 	CreatedAt     string          `json:"created_at"`
@@ -283,7 +283,7 @@ type jobStatusFields struct {
 	Progress      *jobProgress    `json:"progress"`
 	Files         []jobFileResult `json:"files"`
 	Links         jobLinks        `json:"links"`
-	// Error 汇总首个文件级失败（任务失败时便于调用方直接读取原因）。
+	// Error aggregates the first file-level failure (helps callers read the cause directly when the job fails).
 	Error *ErrorDetail `json:"error,omitempty"`
 }
 
@@ -299,7 +299,7 @@ type taskStatusResponse struct {
 	jobStatusFields
 }
 
-// taskFileContent 在文件结果上内联 markdown/JSON 内容。
+// taskFileContent inlines markdown/JSON content on the file result.
 type taskFileContent struct {
 	jobFileResult
 	Content map[string]any `json:"content"`
@@ -334,7 +334,7 @@ type jobCancelResponse struct {
 	CanceledAt string `json:"canceled_at"`
 }
 
-// ---- 响应：health / models / tiers / usage ----
+// ---- responses: health / models / tiers / usage ----
 
 type healthFeatures struct {
 	Webhook       bool     `json:"webhook"`
@@ -399,5 +399,5 @@ type usageResponse struct {
 	Limits        usageLimits        `json:"limits"`
 }
 
-// isoTime 格式化 MinerU 的时间戳（ISO-8601 UTC，秒精度）。
+// isoTime formats a MinerU timestamp (ISO-8601 UTC, second precision).
 func isoTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }

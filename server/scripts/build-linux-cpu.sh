@@ -1,20 +1,40 @@
 #!/usr/bin/env bash
-# build-linux-cpu.sh — Linux 纯 CPU 原生构建（不用 Docker 时）。
-# 产出: bin/mineru-api、bin/parse-cli + lib/ 下 llama.cpp CPU 共享库。
-# CUDA 机器: PROCESSOR=cuda-12 ./scripts/build-linux-cpu.sh
+# build-linux-cpu.sh — native Linux CPU-only build (without Docker).
+# Outputs: bin/mineru-api, bin/parse-cli + llama.cpp CPU shared libraries under lib/.
+# CUDA machines: PROCESSOR=cuda-12 ./scripts/build-linux-cpu.sh
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 YZMA_VERSION=$(go list -m -f '{{.Version}}' github.com/hybridgroup/yzma)
+# Bindings and libraries must match: when go.mod upgrades yzma, update the pin here and LLAMA_UPSTREAM together,
+# otherwise new bindings + old libraries read args at llama_init_from_model through a mismatched struct (no error, just wrong values).
+YZMA_PIN="${YZMA_PIN:-v1.35.0}"
+if [ "$YZMA_VERSION" != "$YZMA_PIN" ]; then
+  echo "error: go.mod uses yzma ${YZMA_VERSION}, but the script pins bindings at ${YZMA_PIN}. When upgrading llama.cpp, update YZMA_PIN and LLAMA_UPSTREAM together." >&2
+  exit 1
+fi
 PROCESSOR="${PROCESSOR:-cpu}"          # cpu | cuda-12 | cuda-13 | vulkan
 LIBDIR="${LIBDIR:-$PWD/lib}"
 mkdir -p "$LIBDIR" bin
 
-echo "== 下载 llama.cpp 共享库 (${PROCESSOR}, ${YZMA_VERSION}) -> ${LIBDIR}"
-go run "github.com/hybridgroup/yzma@${YZMA_VERSION}" install \
-  --lib "$LIBDIR" --processor "$PROCESSOR" --os linux
+LLAMA_VERSION="${LLAMA_VERSION:-v1.1.1}"
+LLAMA_UPSTREAM="${LLAMA_UPSTREAM:-b12977}"
+# yzma install considers a library "installed" based only on file existence, silently skipping when an old library with the same .so name exists.
+# Here we check the install record and reinstall with --upgrade if versions differ.
+installed="$(grep -oE '"(upstream_tag|tag)": *"b[0-9]+"' "$LIBDIR/yzma-install.json" 2>/dev/null \
+  | grep -oE 'b[0-9]+' | head -1 || true)"
+if [ "$installed" = "$LLAMA_UPSTREAM" ] && [ -f "$LIBDIR/libllama.so" ] && [ -f "$LIBDIR/libmtmd.so" ]; then
+  echo "== shared libraries already at llama.cpp ${LLAMA_VERSION} (${LLAMA_UPSTREAM}), skipping download"
+else
+  echo "== downloading llama.cpp shared libraries (${PROCESSOR}, yzma ${YZMA_VERSION}, llama.cpp ${LLAMA_VERSION} / ${LLAMA_UPSTREAM}) -> ${LIBDIR}"
+  UPGRADE=""
+  [ -n "$(ls -A "$LIBDIR" 2>/dev/null || true)" ] && UPGRADE="--upgrade"
+  # shellcheck disable=SC2086  # UPGRADE is a single switch, intentionally word-split
+  go run "github.com/hybridgroup/yzma@${YZMA_VERSION}" install \
+    --lib "$LIBDIR" --processor "$PROCESSOR" --os linux --version "$LLAMA_UPSTREAM" $UPGRADE
+fi
 
-echo "== 构建 Go 二进制 (-tags llamacpp)"
+echo "== building Go binaries (-tags llamacpp)"
 CGO_ENABLED=0 go build -tags llamacpp -o bin/mineru-api ./cmd/mineru-api
 CGO_ENABLED=0 go build -tags llamacpp -o bin/parse-cli ./cmd/parse-cli
 
@@ -22,7 +42,7 @@ NGL=0
 [ "$PROCESSOR" != "cpu" ] && NGL=99
 cat <<EOF
 
-构建完成。运行示例:
+Build complete. Example run:
 
   MU_MODEL_BACKEND=yzma \\
   MU_MODEL_LIB_DIR=$LIBDIR \\
@@ -31,5 +51,5 @@ cat <<EOF
   MU_MODEL_NGL=$NGL \\
   ./bin/mineru-api
 
-运行依赖: libstdc++6、libgomp1（CUDA 版另需匹配的驱动/runtime）。
+Runtime deps: libstdc++6, libgomp1 (the CUDA build also needs a matching driver/runtime).
 EOF

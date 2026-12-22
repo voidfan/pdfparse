@@ -22,19 +22,19 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// makeTestPDF 生成 n 页合法 PDF（letter 612x792，每页一行黑色文字）。
+// makeTestPDF generates an n-page valid PDF (letter 612x792, one line of black text per page).
 func makeTestPDF(t *testing.T, n int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	offsets := make([]int, 0)
-	buf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n") // 二进制标记注释行
+	buf.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n") // binary marker comment line
 
 	writeObj := func(num int, body string) {
 		offsets = append(offsets, buf.Len())
 		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
 	}
 
-	// 对象编号：1=Catalog 2=Pages 3=Font，页 k: 对象 4+2(k-1)，内容流 5+2(k-1)
+	// Object numbers: 1=Catalog 2=Pages 3=Font; page k: object 4+2(k-1), content stream 5+2(k-1)
 	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
 
 	kids := ""
@@ -55,12 +55,12 @@ func makeTestPDF(t *testing.T, n int) []byte {
 		writeObj(5+2*k, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
 	}
 
-	total := 3 + 2*n // 对象数
+	total := 3 + 2*n // number of objects
 	xrefPos := buf.Len()
 	buf.WriteString("xref\n")
 	fmt.Fprintf(&buf, "0 %d\n", total+1)
 	buf.WriteString("0000000000 65535 f \n")
-	// offsets 按对象号 1..total 顺序写入
+	// offsets are written in object-number order 1..total
 	byNum := make(map[int]int, total)
 	num := 1
 	for _, off := range offsets {
@@ -112,12 +112,12 @@ func TestRenderPageFitsMaxSize(t *testing.T) {
 	if b.Dx() == 0 || b.Dy() == 0 {
 		t.Fatal("rendered empty image")
 	}
-	// letter 比例 612:792 ≈ 0.773
+	// letter ratio 612:792 ≈ 0.773
 	ratio := float64(b.Dx()) / float64(b.Dy())
 	if ratio < 0.75 || ratio > 0.80 {
 		t.Errorf("aspect ratio = %v, want ~0.773", ratio)
 	}
-	// 页面上应有黑色文字像素
+	// the page should have black text pixels
 	if !hasDarkPixels(img) {
 		t.Error("rendered page has no dark pixels, text missing?")
 	}

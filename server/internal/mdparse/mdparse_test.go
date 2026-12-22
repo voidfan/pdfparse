@@ -7,17 +7,17 @@ import (
 	"mineru/server/internal/result"
 )
 
-// find 返回第 i 个 block；不足则 fatal。
+// find returns the i-th block; fatals if there are fewer.
 func find(t *testing.T, blocks []result.Block, i int) result.Block {
 	t.Helper()
 	if i >= len(blocks) {
-		t.Fatalf("blocks[%d] 不存在，共 %d 个: %+v", i, len(blocks), blocks)
+		t.Fatalf("blocks[%d] does not exist, got %d: %+v", i, len(blocks), blocks)
 	}
 	return blocks[i]
 }
 
 func TestParseATXHeading(t *testing.T) {
-	blocks, warns := Parse("## 2. 方法", 0)
+	blocks, warns := Parse("## 2. Methods", 0)
 	if len(warns) != 0 {
 		t.Errorf("unexpected warnings: %v", warns)
 	}
@@ -25,8 +25,8 @@ func TestParseATXHeading(t *testing.T) {
 	if b.Type != result.BlockHeading || b.Level != 2 {
 		t.Errorf("got type=%s level=%d, want heading/2", b.Type, b.Level)
 	}
-	if b.Text != "2. 方法" {
-		t.Errorf("Text = %q, want %q", b.Text, "2. 方法")
+	if b.Text != "2. Methods" {
+		t.Errorf("Text = %q, want %q", b.Text, "2. Methods")
 	}
 	if b.ID != "p0-b0" || b.Order != 0 {
 		t.Errorf("ID/Order = %s/%d, want p0-b0/0", b.ID, b.Order)
@@ -34,15 +34,15 @@ func TestParseATXHeading(t *testing.T) {
 }
 
 func TestParseSetextHeading(t *testing.T) {
-	blocks, _ := Parse("标题\n===", 1)
+	blocks, _ := Parse("Title\n===", 1)
 	b := find(t, blocks, 0)
-	if b.Type != result.BlockHeading || b.Level != 1 || b.Text != "标题" {
-		t.Errorf("got %+v, want heading/1/标题", b)
+	if b.Type != result.BlockHeading || b.Level != 1 || b.Text != "Title" {
+		t.Errorf("got %+v, want heading/1/Title", b)
 	}
 	if b.ID != "p1-b0" {
 		t.Errorf("ID = %q, want p1-b0", b.ID)
 	}
-	blocks, _ = Parse("副标题\n---", 0)
+	blocks, _ = Parse("Subtitle\n---", 0)
 	b = find(t, blocks, 0)
 	if b.Type != result.BlockHeading || b.Level != 2 {
 		t.Errorf("setext --- : got %+v, want heading/2", b)
@@ -50,7 +50,7 @@ func TestParseSetextHeading(t *testing.T) {
 }
 
 func TestParseParagraphSoftWrap(t *testing.T) {
-	// 西文软换行拼接加单空格
+	// Western soft-wrap joins with a single space
 	blocks, _ := Parse("hello\nworld", 0)
 	if len(blocks) != 1 {
 		t.Fatalf("want 1 block, got %d", len(blocks))
@@ -58,12 +58,12 @@ func TestParseParagraphSoftWrap(t *testing.T) {
 	if got := blocks[0].Text; got != "hello world" {
 		t.Errorf("Text = %q, want %q", got, "hello world")
 	}
-	// 中文软换行拼接不加空格
-	blocks, _ = Parse("你好\n世界", 0)
-	if got := blocks[0].Text; got != "你好世界" {
-		t.Errorf("CJK Text = %q, want %q", got, "你好世界")
+	// CJK soft-wrap joins without a space
+	blocks, _ = Parse("\u3053\u3093\u306b\u3061\u306f\n\u3042\u308a\u304c\u3068\u3046", 0)
+	if got := blocks[0].Text; got != "\u3053\u3093\u306b\u3061\u306f\u3042\u308a\u304c\u3068\u3046" {
+		t.Errorf("CJK Text = %q, want %q", got, "\u3053\u3093\u306b\u3061\u306f\u3042\u308a\u304c\u3068\u3046")
 	}
-	// 空行分段
+	// blank line separates paragraphs
 	blocks, _ = Parse("para one\n\npara two", 0)
 	if len(blocks) != 2 || blocks[0].Type != result.BlockParagraph || blocks[1].Type != result.BlockParagraph {
 		t.Fatalf("want 2 paragraphs, got %+v", blocks)
@@ -123,7 +123,7 @@ func TestParseDisplayFormula(t *testing.T) {
 }
 
 func TestParseInlineFormulaStaysInParagraph(t *testing.T) {
-	blocks, _ := Parse("能量公式 $E=mc^2$ 很著名", 0)
+	blocks, _ := Parse("The energy formula $E=mc^2$ is famous", 0)
 	b := find(t, blocks, 0)
 	if b.Type != result.BlockParagraph {
 		t.Fatalf("type = %s, want paragraph", b.Type)
@@ -134,7 +134,7 @@ func TestParseInlineFormulaStaysInParagraph(t *testing.T) {
 }
 
 func TestParsePipeTable(t *testing.T) {
-	md := "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 3 |\n| 香蕉 | 5 |"
+	md := "| Name | Count |\n| --- | --- |\n| Apple | 3 |\n| Banana | 5 |"
 	blocks, warns := Parse(md, 0)
 	if len(warns) != 0 {
 		t.Errorf("unexpected warnings: %v", warns)
@@ -149,7 +149,7 @@ func TestParsePipeTable(t *testing.T) {
 	if b.Markdown != md {
 		t.Errorf("Markdown not preserved:\n%q", b.Markdown)
 	}
-	for _, want := range []string{"名称", "数量", "苹果", "香蕉"} {
+	for _, want := range []string{"Name", "Count", "Apple", "Banana"} {
 		if !strings.Contains(b.Text, want) {
 			t.Errorf("Text missing %q: %q", want, b.Text)
 		}
@@ -168,7 +168,7 @@ func TestParseMalformedTableDegrades(t *testing.T) {
 }
 
 func TestParseLists(t *testing.T) {
-	blocks, _ := Parse("- 第一项\n- 第二项\n", 0)
+	blocks, _ := Parse("- first item\n- second item\n", 0)
 	if len(blocks) != 1 {
 		t.Fatalf("want 1 merged list, got %d", len(blocks))
 	}
@@ -176,11 +176,11 @@ func TestParseLists(t *testing.T) {
 	if b.Type != result.BlockList || b.Ordered == nil || *b.Ordered {
 		t.Errorf("got %+v, want list/ordered=false", b)
 	}
-	if !strings.Contains(b.Text, "第一项") || !strings.Contains(b.Text, "第二项") {
+	if !strings.Contains(b.Text, "first item") || !strings.Contains(b.Text, "second item") {
 		t.Errorf("items missing in Text: %q", b.Text)
 	}
 
-	blocks, _ = Parse("1. 一\n2. 二\n", 0)
+	blocks, _ = Parse("1. one\n2. two\n", 0)
 	b = find(t, blocks, 0)
 	if b.Type != result.BlockList || b.Ordered == nil || !*b.Ordered {
 		t.Errorf("got %+v, want list/ordered=true", b)
@@ -188,7 +188,7 @@ func TestParseLists(t *testing.T) {
 }
 
 func TestParseQuoteImageHR(t *testing.T) {
-	md := "> 引用一行\n\n![img](fig1.png)\n\n---"
+	md := "> a quoted line\n\n![img](fig1.png)\n\n---"
 	blocks, warns := Parse(md, 0)
 	if len(warns) != 0 {
 		t.Errorf("unexpected warnings: %v", warns)
@@ -218,9 +218,9 @@ func TestParseEmptyPage(t *testing.T) {
 }
 
 func TestParseMixedDocumentOrder(t *testing.T) {
-	md := `# 报告
+	md := `# Report
 
-第一段文字。
+First paragraph.
 
 | a | b |
 | --- | --- |
@@ -230,8 +230,8 @@ $$
 x^2
 $$
 
-- 项一
-- 项二
+- item one
+- item two
 `
 	blocks, warns := Parse(md, 5)
 	if len(warns) != 0 {

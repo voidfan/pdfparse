@@ -39,7 +39,7 @@ func TestCropBlockNormalizedBBox(t *testing.T) {
 
 func TestCropBlockRotate90CCW(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 4, 2))
-	img.Set(0, 0, color.RGBA{R: 255, A: 255}) // 左上角红点
+	img.Set(0, 0, color.RGBA{R: 255, A: 255}) // red dot at top-left
 	for y := 0; y < 2; y++ {
 		for x := 0; x < 4; x++ {
 			if x == 0 && y == 0 {
@@ -60,13 +60,13 @@ func TestCropBlockRotate90CCW(t *testing.T) {
 }
 
 func TestResizeByNeedPadsWideImage(t *testing.T) {
-	img := solidRGBA(100, 1) // 长宽比 100 > 50
+	img := solidRGBA(100, 1) // aspect ratio 100 > 50
 	got := ResizeByNeed(img, 1, 50)
 	b := got.Bounds()
 	if b.Dx() != 100 || b.Dy() != 2 {
 		t.Errorf("padded size = %dx%d, want 100x2", b.Dx(), b.Dy())
 	}
-	// 内容居中：第 0 行是原图，第 1 行是白边（100x2 时偏移取整为 0）。
+	// Content centered: row 0 is the original image, row 1 is the white margin (the offset rounds to 0 for 100x2).
 	r, g, bl, _ := got.At(50, 1).RGBA()
 	if r>>8 != 255 || g>>8 != 255 || bl>>8 != 255 {
 		t.Errorf("padding pixel = (%d,%d,%d), want white", r>>8, g>>8, bl>>8)

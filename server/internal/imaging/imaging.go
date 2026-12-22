@@ -1,5 +1,5 @@
-// Package imaging 提供模型输入前的图像预处理：像素预算缩放、
-// Qwen2.5-VL 28×28 patch 对齐、PNG 编码。
+// Package imaging provides image preprocessing before model input: pixel-budget scaling,
+// Qwen2.5-VL 28×28 patch alignment, and PNG encoding.
 package imaging
 
 import (
@@ -11,10 +11,10 @@ import (
 	"golang.org/x/image/draw"
 )
 
-// patchSize 是 Qwen2.5-VL 视觉塔的 patch 边长。
+// patchSize is the patch edge length of the Qwen2.5-VL vision tower.
 const patchSize = 28
 
-// FitToPixelBudget 等比缩放图像使 w*h <= maxPixels；已在预算内则原样返回。
+// FitToPixelBudget scales the image proportionally so w*h <= maxPixels; returns it unchanged if already within budget.
 func FitToPixelBudget(img image.Image, maxPixels int) image.Image {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -24,7 +24,7 @@ func FitToPixelBudget(img image.Image, maxPixels int) image.Image {
 	scale := math.Sqrt(float64(maxPixels) / float64(w*h))
 	nw := max(1, int(math.Floor(float64(w)*scale)))
 	nh := max(1, int(math.Floor(float64(h)*scale)))
-	// 取整误差可能仍略超预算：收缩较长边直到达标
+	// Rounding error may still slightly exceed the budget: shrink the longer edge until it fits
 	for nw*nh > maxPixels && (nw > 1 || nh > 1) {
 		if nw >= nh {
 			nw--
@@ -35,7 +35,7 @@ func FitToPixelBudget(img image.Image, maxPixels int) image.Image {
 	return resize(img, nw, nh)
 }
 
-// AlignTo28 把宽高就近对齐到 28 的倍数，最小 28。
+// AlignTo28 rounds width and height to the nearest multiple of 28, minimum 28.
 func AlignTo28(w, h int) (int, int) {
 	return alignDim(w), alignDim(h)
 }
@@ -51,8 +51,9 @@ func alignDim(v int) int {
 	return n * patchSize
 }
 
-// Prepare 先按像素预算等比缩放，再把尺寸对齐到 28 倍数；
-// 若就近对齐会超出预算则改为向下对齐，保证结果不超过 maxPixels。
+// Prepare first scales proportionally to the pixel budget, then aligns dimensions to a
+// multiple of 28; if nearest alignment would exceed the budget it aligns down instead, so
+// the result does not exceed maxPixels.
 func Prepare(img image.Image, maxPixels int) image.Image {
 	fit := FitToPixelBudget(img, maxPixels)
 	b := fit.Bounds()
@@ -61,7 +62,7 @@ func Prepare(img image.Image, maxPixels int) image.Image {
 	if maxPixels > 0 && aw*ah > maxPixels {
 		aw = max(patchSize, (w/patchSize)*patchSize)
 		ah = max(patchSize, (h/patchSize)*patchSize)
-		// 向下对齐后仍超预算（极端小预算）时按比例再收
+		// Still over budget after aligning down (extremely small budget): shrink further proportionally
 		for aw*ah > maxPixels && (aw > patchSize || ah > patchSize) {
 			if aw >= ah {
 				aw -= patchSize
@@ -76,7 +77,7 @@ func Prepare(img image.Image, maxPixels int) image.Image {
 	return resize(fit, aw, ah)
 }
 
-// EncodePNG 编码为 PNG 字节。
+// EncodePNG encodes to PNG bytes.
 func EncodePNG(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {

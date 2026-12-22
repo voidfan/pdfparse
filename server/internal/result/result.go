@@ -1,9 +1,9 @@
-// Package result 定义文档解析结果的对外 schema。
+// Package result defines the external schema of document parse results.
 package result
 
 import "encoding/json"
 
-// Block 类型常量。
+// Block type constants.
 const (
 	BlockHeading   = "heading"
 	BlockParagraph = "paragraph"
@@ -16,26 +16,26 @@ const (
 	BlockHR        = "hr"
 )
 
-// Block 是从页 markdown 确定性解析出的布局块。
-// bbox 为归一化坐标 [x0,y0,x1,y1]（相对页面宽高，0..1）；
-// 两阶段管线（Layout Detection）填充真实坐标，单阶段回退时由
-// markdown 解析得到，值为 null。
+// Block is a layout block deterministically parsed from the page markdown.
+// bbox is normalized coordinates [x0,y0,x1,y1] (relative to page width/height, 0..1); the
+// two-stage pipeline (Layout Detection) fills in real coordinates, while the single-stage
+// fallback obtains it from markdown parsing, with a value of null.
 type Block struct {
-	ID       string          `json:"id"`               // p{页}-b{序号}
+	ID       string          `json:"id"`               // p{page}-b{index}
 	Type     string          `json:"type"`             // heading|paragraph|list|table|formula|code|image|quote|hr
-	Level    int             `json:"level,omitempty"`  // 仅 heading
-	Markdown string          `json:"markdown"`         // 原始片段（表格=管道表原文，公式=$$…$$原文）
-	Text     string          `json:"text"`             // 去标记纯文本（检索/RAG 用）
-	Format   string          `json:"format,omitempty"` // table: pipe|html|otsl；formula: latex
+	Level    int             `json:"level,omitempty"`  // heading only
+	Markdown string          `json:"markdown"`         // raw snippet (table = original pipe table, formula = original $$…$$)
+	Text     string          `json:"text"`             // plain text with markup removed (for retrieval/RAG)
+	Format   string          `json:"format,omitempty"` // table: pipe|html|otsl; formula: latex
 	Latex    string          `json:"latex,omitempty"`
 	Ordered  *bool           `json:"ordered,omitempty"`
-	BBox     json.RawMessage `json:"bbox"`  // null 或 [x0,y0,x1,y1]
-	Order    int             `json:"order"` // 页内阅读序，从 0 起
+	BBox     json.RawMessage `json:"bbox"`  // null or [x0,y0,x1,y1]
+	Order    int             `json:"order"` // reading order within the page, starting at 0
 }
 
-// Page 是单页解析结果。
+// Page is the parse result of a single page.
 type Page struct {
-	Index    int      `json:"index"` // 0 起
+	Index    int      `json:"index"` // starting at 0
 	Width    int      `json:"width"`
 	Height   int      `json:"height"`
 	Markdown string   `json:"markdown"`
@@ -43,7 +43,7 @@ type Page struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// Meta 是文档级元信息。
+// Meta is document-level metadata.
 type Meta struct {
 	Filename   string   `json:"filename"`
 	Pages      int      `json:"pages"`
@@ -53,14 +53,15 @@ type Meta struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
-// Image 是解析过程中抽取的图片素材（图/图表裁剪图）。
-// 仅用于产物打包（zip 中的 images/ 目录），不进入 middle_json schema。
+// Image is an image asset extracted during parsing (a figure/chart crop).
+// Only used for artifact packaging (the images/ directory in the zip); it is not part of the
+// middle_json schema.
 type Image struct {
 	Name string `json:"-"`
 	Data []byte `json:"-"`
 }
 
-// Document 是一次解析任务的完整结果。
+// Document is the complete result of one parse job.
 type Document struct {
 	Meta         Meta    `json:"meta"`
 	FullMarkdown string  `json:"full_markdown"`

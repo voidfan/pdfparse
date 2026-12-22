@@ -6,7 +6,7 @@ import (
 )
 
 func TestSanitizeImageAnalysisOutputDropsRepetitionLoop(t *testing.T) {
-	content := "识别表病毒30%\n模型温度\n" + strings.Repeat("100%\n", 100)
+	content := "table recognition 30%\nmodel temperature\n" + strings.Repeat("100%\n", 100)
 	got, degenerate := SanitizeImageAnalysisOutput(content)
 	if !degenerate {
 		t.Fatal("expected a repetition loop to be detected")

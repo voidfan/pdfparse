@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// 图像分析（"Image Analysis:"）输出解析与确定性后处理，
-// 移植 mineru-vl-utils post_process.image_analysis_postprocess 的核心逻辑。
-// 模型的输出采用 <|class_start|>…<|end|> 标签字段。
+// Parsing and deterministic post-processing for image analysis ("Image Analysis:") output,
+// ported from the core logic of mineru-vl-utils post_process.image_analysis_postprocess.
+// Model output uses <|class_start|>…<|end|> tagged fields.
 
 const (
 	imageChartClassStart    = "<|class_start|>"
@@ -21,7 +21,7 @@ const (
 	imageChartContentEnd    = "<|content_end|>"
 )
 
-// ImageChartResult 是 image/chart 分析结果的规范化字段。
+// ImageChartResult holds normalized fields from image/chart analysis.
 type ImageChartResult struct {
 	Class    string
 	SubClass string
@@ -42,7 +42,7 @@ func extractTaggedField(text, startTag, endTag string) string {
 	return strings.TrimSpace(text[start : start+end])
 }
 
-// ProcessImageOrChart 解析图像分析输出并做类别相关的清理。
+// ProcessImageOrChart parses image analysis output and applies class-specific cleanup.
 func ProcessImageOrChart(content string) ImageChartResult {
 	r := ImageChartResult{
 		Class:    strings.ToLower(extractTaggedField(content, imageChartClassStart, imageChartClassEnd)),
@@ -71,7 +71,7 @@ func ProcessImageOrChart(content string) ImageChartResult {
 	return r
 }
 
-// --- markdown 表格校验与转换 ---
+// --- markdown table validation and conversion ---
 
 var (
 	reTableSeparator = regexp.MustCompile(`^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$`)
@@ -136,7 +136,7 @@ func splitMarkdownTableRow(line string) []string {
 	return cells
 }
 
-// convertMarkdownTableToHTML 把合法 GFM 管道表转成 HTML；不是合法表格返回 ""。
+// convertMarkdownTableToHTML converts a valid GFM pipe table to HTML; returns "" if not a valid table.
 func convertMarkdownTableToHTML(content string) string {
 	if strings.TrimSpace(content) == "" {
 		return ""
@@ -193,7 +193,7 @@ func convertMarkdownTableToHTML(content string) string {
 	return sb.String()
 }
 
-// hasMalformedMarkdownTable 检测"看起来像表格但结构不合法"的内容。
+// hasMalformedMarkdownTable detects content that "looks like a table but has invalid structure".
 func hasMalformedMarkdownTable(content string) bool {
 	lines := strings.Split(content, "\n")
 	var sepIdx, rowIdx []int
@@ -234,7 +234,7 @@ func hasMalformedMarkdownTable(content string) bool {
 	return false
 }
 
-// --- 退化输出检测 ---
+// --- degenerate output detection ---
 
 const (
 	degenerateMinLines    = 40
@@ -288,7 +288,7 @@ func hasMarkdownTable(s string) bool {
 	return false
 }
 
-// --- mermaid 规范化（核心修复；重复检测等深度修复未移植） ---
+// --- mermaid normalization (core fixes; deeper fixes like repetition detection not ported) ---
 
 func normalizeMermaid(content string) string {
 	if strings.TrimSpace(content) == "" {
@@ -317,8 +317,8 @@ func normalizeMermaid(content string) string {
 	return "```mermaid\n" + code + "\n```"
 }
 
-// fixBareArrows 对应 (?<![-=])\s+->\s+ → " --> "：前面是 - 或 = 的箭头
-// （即 -- / -> 的组成部分）不处理。
+// fixBareArrows corresponds to (?<![-=])\s+->\s+ → " --> ": arrows preceded by - or =
+// (i.e. parts of -- / ->) are left alone.
 func fixBareArrows(code string) string {
 	locs := reArrowBare.FindAllStringIndex(code, -1)
 	if len(locs) == 0 {
@@ -341,7 +341,7 @@ func fixBareArrows(code string) string {
 	return sb.String()
 }
 
-// legalizeMermaidNodes 修复节点 ID 中的空格、转义文本引号与换行。
+// legalizeMermaidNodes fixes spaces in node IDs and escapes text quotes and newlines.
 func legalizeMermaidNodes(code string) string {
 	locs := reNode.FindAllStringSubmatchIndex(code, -1)
 	if len(locs) == 0 {
@@ -379,7 +379,7 @@ func legalizeMermaidNodes(code string) string {
 	return sb.String()
 }
 
-// convertPureTableContentToHTML 把 pure_table 内容（HTML / GFM / OTSL）转 HTML。
+// convertPureTableContentToHTML converts pure_table content (HTML / GFM / OTSL) to HTML.
 func convertPureTableContentToHTML(content string) string {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {

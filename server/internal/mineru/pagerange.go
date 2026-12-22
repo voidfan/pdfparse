@@ -7,17 +7,17 @@ import (
 	"strings"
 )
 
-// PageRangeError 表示页范围语法或边界错误（对应 MinerU 的
-// invalid_page_range / InvalidRequestError）。
+// PageRangeError represents a page range syntax or bounds error (corresponding to MinerU's
+// invalid_page_range / InvalidRequestError).
 type PageRangeError struct {
 	Message string
 }
 
 func (e *PageRangeError) Error() string { return e.Message }
 
-// NormalizePageRange 校验并规范化请求中的页范围：
-// 空串或 "all" 表示全书；支持 "1-5,8"、开放区间 "5-"（到最后一页）
-// 与倒序页号 "r3-r1"（r1 为最后一页）。返回的字符串保持条目顺序。
+// NormalizePageRange validates and normalizes the page range in a request:
+// an empty string or "all" means the whole document; supports "1-5,8", open ranges "5-" (to the last page),
+// and reversed page numbers "r3-r1" (r1 is the last page). The returned string preserves entry order.
 func NormalizePageRange(raw string) (string, error) {
 	s := strings.TrimSpace(strings.ToLower(raw))
 	if s == "" {
@@ -44,7 +44,7 @@ func NormalizePageRange(raw string) (string, error) {
 
 func normalizeToken(tok string) (string, error) {
 	if strings.HasPrefix(tok, "r") {
-		// rN 或 rA-rB：两侧都必须带 r 前缀。
+		// rN or rA-rB: both sides must carry the r prefix.
 		a, b, isRange := splitRange(tok)
 		a = strings.TrimPrefix(a, "r")
 		if _, err := parsePositive(a); err != nil {
@@ -71,7 +71,7 @@ func normalizeToken(tok string) (string, error) {
 		return strconv.Itoa(n1), nil
 	}
 	if b == "" {
-		// 开放区间 "5-"：从第 5 页到最后一页。
+		// Open range "5-": from page 5 to the last page.
 		return strconv.Itoa(n1) + "-", nil
 	}
 	n2, err := parsePositive(b)
@@ -84,7 +84,7 @@ func normalizeToken(tok string) (string, error) {
 	return strconv.Itoa(n1) + "-" + strconv.Itoa(n2), nil
 }
 
-// splitRange 拆分 "a" / "a-b"，返回是否含连字符。
+// splitRange splits "a" / "a-b" and reports whether a hyphen is present.
 func splitRange(tok string) (a, b string, isRange bool) {
 	if i := strings.IndexByte(tok, '-'); i >= 0 {
 		return tok[:i], tok[i+1:], true
@@ -105,8 +105,8 @@ func mustAtoi(s string) int {
 	return n
 }
 
-// ParsePageRange 把页范围解析为按升序排列、去重的 0 起页下标。
-// pageCount 用于边界校验和 rN 的换算。
+// ParsePageRange parses a page range into sorted, deduplicated 0-based page indices.
+// pageCount is used for bounds checks and rN conversion.
 func ParsePageRange(raw string, pageCount int) ([]int, error) {
 	if pageCount <= 0 {
 		return nil, &PageRangeError{Message: "document has no pages"}
@@ -133,7 +133,7 @@ func ParsePageRange(raw string, pageCount int) ([]int, error) {
 		if isRange {
 			b = strings.TrimPrefix(b, "r")
 			if b == "" {
-				end = pageCount // 开放区间 "5-"
+				end = pageCount // open range "5-"
 			} else {
 				end, _ = strconv.Atoi(b)
 			}
@@ -161,7 +161,7 @@ func ParsePageRange(raw string, pageCount int) ([]int, error) {
 	return out, nil
 }
 
-// FormatPageRange 把 0 起页下标格式化为 "1-3,5" 形式的 1 起页范围。
+// FormatPageRange formats 0-based page indices as a 1-based page range like "1-3,5".
 func FormatPageRange(indexes []int) string {
 	if len(indexes) == 0 {
 		return ""
@@ -187,7 +187,7 @@ func FormatPageRange(indexes []int) string {
 	return strings.Join(parts, ",")
 }
 
-// CountPageRange 统计页范围覆盖的页数；无法静态确定全书页数时返回 -1。
+// CountPageRange counts pages covered by a page range; returns -1 when the document page count cannot be determined statically.
 func CountPageRange(raw string) int {
 	norm, err := NormalizePageRange(raw)
 	if err != nil || norm == "" || norm == "all" {
@@ -196,11 +196,11 @@ func CountPageRange(raw string) int {
 	set := make(map[int]struct{})
 	for _, tok := range strings.Split(norm, ",") {
 		if strings.HasPrefix(tok, "r") {
-			return -1 // 依赖文档页数
+			return -1 // depends on document page count
 		}
 		a, b, isRange := splitRange(tok)
 		if isRange && b == "" {
-			return -1 // 开放区间依赖文档页数
+			return -1 // open range depends on document page count
 		}
 		start, _ := strconv.Atoi(a)
 		end := start

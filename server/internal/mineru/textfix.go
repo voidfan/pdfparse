@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// 本文件移植 mineru-vl-utils post_process 中的公式/文本确定性修复。
-// 仅保留轻量、可确定复现的修正；equation_big / equation_left_right
-// 等大规模启发式修复未移植（不影响主流程）。
+// This file ports the deterministic formula/text fixes from mineru-vl-utils post_process.
+// Only lightweight, reproducibly deterministic fixes are kept; large heuristic fixes such as
+// equation_big / equation_left_right are not ported (they do not affect the main flow).
 
 var (
 	reDisplayMath   = regexp.MustCompile(`(?s)\\\[(.*?)\\\]`)
@@ -34,7 +34,7 @@ func processText(content string) string {
 	return content
 }
 
-// tryFixEquationDelimiters 去掉公式外层的 \[ … \]。
+// tryFixEquationDelimiters strips the outer \[ … \] from a formula.
 func tryFixEquationDelimiters(latex string) string {
 	s := strings.TrimSpace(latex)
 	s = strings.TrimPrefix(s, `\[`)
@@ -42,7 +42,7 @@ func tryFixEquationDelimiters(latex string) string {
 	return strings.TrimSpace(s)
 }
 
-// tryFixEquationDoubleSubscript 删除模型偶发的双重下标写法。
+// tryFixEquationDoubleSubscript removes occasional double-subscript forms from the model.
 func tryFixEquationDoubleSubscript(latex string) string {
 	if !reDoubleSub.MatchString(latex) {
 		return latex
@@ -55,12 +55,12 @@ func tryFixEquationEqqcolon(latex string) string {
 	return strings.ReplaceAll(latex, `\coloneqq`, ":=")
 }
 
-// tryFixEquationLeq 在 "<" 后补空格，避免与后续字符粘连。
+// tryFixEquationLeq adds a space after "<" to avoid gluing to following characters.
 func tryFixEquationLeq(latex string) string {
 	return strings.ReplaceAll(latex, "<", "< ")
 }
 
-// tryFixUnbalancedBraces 删除无法配对的花括号（转义的 \{ \} 不参与配对）。
+// tryFixUnbalancedBraces removes unmatched braces (escaped \{ \} do not participate in matching).
 func tryFixUnbalancedBraces(latex string) string {
 	stack := make([]int, 0, 16)
 	unmatched := make(map[int]struct{})
@@ -99,8 +99,8 @@ func tryFixUnbalancedBraces(latex string) string {
 	return sb.String()
 }
 
-// tryConvertDisplayToInline 把文本中的 \[…\] 转成行内公式：
-// 纯数字/编号（如 [1] 这种题号）保留块级 \[ \]，其余改 \( \)。
+// tryConvertDisplayToInline converts \[…\] in text to inline formulas:
+// pure numbers/indices (e.g. an item number like [1]) keep block-level \[ \]; others become \( \).
 func tryConvertDisplayToInline(text string) string {
 	locs := reDisplayMath.FindAllStringSubmatchIndex(text, -1)
 	if len(locs) == 0 {
@@ -127,8 +127,8 @@ var (
 	macroKnown   = map[string]struct{}{`\top`: {}, `\int`: {}, `\inf`: {}}
 )
 
-// tryFixMacroSpacingInMarkdown 只修复 \( … \) 内的宏与字母粘连
-// （如 \timesX → \times X），并避开 \top/\int/\inf。
+// tryFixMacroSpacingInMarkdown fixes only macro/letter gluing inside \( … \)
+// (e.g. \timesX → \times X), avoiding \top/\int/\inf.
 func tryFixMacroSpacingInMarkdown(text string) string {
 	locs := reInlineMath.FindAllStringSubmatchIndex(text, -1)
 	if len(locs) == 0 {
@@ -159,7 +159,7 @@ func fixMacroSpacing(text string) string {
 		for _, loc := range locs {
 			letterIdx := loc[2]
 			letterEnd := loc[3]
-			// (?![a-zA-Z])：字母后还是字母则不是独立宏名，保持原样。
+			// (?![a-zA-Z]): if a letter follows the letter, it is not a standalone macro name; keep as-is.
 			if letterEnd < len(text) && isASCIILetter(text[letterEnd]) {
 				continue
 			}
@@ -182,8 +182,8 @@ func isASCIILetter(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// tryMoveUnderscoresOutside 把行内公式里连续 3+ 下划线移到公式外，
-// 其余片段重新用 \( \) 包裹。
+// tryMoveUnderscoresOutside moves runs of 3+ underscores in inline formulas outside the formula,
+// wrapping the remaining fragments in \( \) again.
 func tryMoveUnderscoresOutside(text string) string {
 	locs := reInlineMath.FindAllStringSubmatchIndex(text, -1)
 	if len(locs) == 0 {
@@ -195,7 +195,7 @@ func tryMoveUnderscoresOutside(text string) string {
 		inner := text[loc[2]:loc[3]]
 		parts := splitKeepingSeparators(inner, reUnderscores)
 		if len(parts) == 1 {
-			continue // 没有连续下划线：保留原始匹配
+			continue // no consecutive underscores: keep the original match
 		}
 		var out []string
 		for _, p := range parts {

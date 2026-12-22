@@ -5,7 +5,7 @@ package infer
 import "testing"
 
 func TestBlameKV(t *testing.T) {
-	const perSeq = 3968 // ctx 16384 / 4 slots - 512 预留
+	const perSeq = 3968 // ctx 16384 / 4 slots - 512 reserve
 
 	tests := []struct {
 		name       string
@@ -86,7 +86,7 @@ func TestBlameKV(t *testing.T) {
 }
 
 func TestBlameKVTieOrder(t *testing.T) {
-	// 并列时取靠前的槽位：拔出哪一条不影响正确性，但要让行为可预测。
+	// On a tie, pick the earlier slot: which one is isolated does not affect correctness, but the behavior should be predictable.
 	idx, _, _, _ := blameKV([]int{10, 3200, 3200}, 3968)
 	if idx != 1 {
 		t.Errorf("blameKV tie idx = %d, want 1 (first of the tied maxima)", idx)
@@ -100,9 +100,10 @@ func TestGenBudget(t *testing.T) {
 		want                     int
 	}{
 		{
-			// 生产日志里的算术：per_seq=4096，图像占 797 个 KV cell（mtmd 只报
-			// 52 个位置），此时真实可生成数是 3299 —— 原来的算法给 4044，
-			// 于是每条长输出都必然在 4096 附近撞 rc=1。
+			// Arithmetic from a production log: per_seq=4096, an image occupies 797 KV
+			// cells (mtmd reports only 52 positions), so the real generation budget is
+			// 3299 — the old algorithm gave 4044, and every long output therefore
+			// inevitably hit rc=1 near 4096.
 			name:   "image cells, not positions, bound the output",
 			perSeq: 4096, promptCells: 797, max: 8192, want: 3299,
 		},

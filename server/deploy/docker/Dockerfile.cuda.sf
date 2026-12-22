@@ -1,11 +1,11 @@
-# MinerU2.5 文档解析服务 — CUDA 版镜像
-# 构建（在 server/ 目录）: docker build -f deploy/docker/Dockerfile.cuda.sf -t mineru-api:cuda .
-# 运行: docker run --gpus all -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cuda
+# MinerU2.5 document parsing service — CUDA image
+# Build (from the server/ directory): docker build -f deploy/docker/Dockerfile.cuda.sf -t mineru-api:cuda .
+# Run: docker run --gpus all -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cuda
 
 FROM mirrors.sangfor.com/golang:1.26-bookworm AS builder
 
-# 内网无法直连 proxy.golang.org / sum.golang.org，走内网 GOPROXY 并关闭校验和数据库
-# （go mod download / go build 仍按 go.sum 校验）
+# The intranet cannot reach proxy.golang.org / sum.golang.org directly, so use the intranet GOPROXY and disable the checksum database
+# (go mod download / go build still verify against go.sum)
 ARG GOPROXY_URL=http://mirrors.sangfor.com/goproxy
 ENV GOPROXY=${GOPROXY_URL},direct \
     GOSUMDB=off
@@ -15,10 +15,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
-# CUDA 预编译共享库。yzma v1.30.0 对应 llama-cpp-builder v0.7.0。
-# 内网无法直连 github.com（`yzma install` 会拉 GitHub Release），改从内网 GitHub 代理下载，
-# 解包时去掉顶层目录后平铺到 /src/lib，效果等同于 `yzma install --lib /src/lib`。
-ARG LLAMA_RELEASE=v0.7.0
+# CUDA prebuilt shared libraries. yzma v1.35.0 corresponds to llama.cpp v1.1.1 (build b12977).
+# The intranet cannot reach github.com directly (`yzma install` pulls a GitHub Release), so download via the intranet GitHub proxy
+# and strip the top-level directory when unpacking, flattening into /src/lib, equivalent to `yzma install --lib /src/lib`.
+ARG LLAMA_RELEASE=b12977
 ARG GITHUB_PROXY=http://mirrors.sangfor.com/nexus/repository/github
 ARG CUDA_VARIANT=cuda-13
 ARG TARGETARCH=arm64
@@ -32,6 +32,10 @@ RUN set -eu; \
       "${GITHUB_PROXY}/hybridgroup/llama-cpp-builder/releases/download/${LLAMA_RELEASE}/${asset}"; \
     tar -xzf /tmp/llama.tar.gz -C /src/lib --strip-components=1; \
     rm -f /tmp/llama.tar.gz; \
+    # Support both archive layouts: libraries at the top level (what yzma expects) or under lib/
+    if [ ! -f /src/lib/libllama.so ] && [ -f /src/lib/lib/libllama.so ]; then \
+      cp -a /src/lib/lib/. /src/lib/; rm -rf /src/lib/lib; \
+    fi; \
     test -f /src/lib/libllama.so \
  && test -f /src/lib/libggml-cuda.so \
  && test -f /src/lib/libmtmd.so
@@ -42,8 +46,8 @@ RUN CGO_ENABLED=0 go build -tags llamacpp -o /out/mineru-api ./cmd/mineru-api \
 # FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
 FROM mirrors.sangfor.com/nvidia/cuda:13.0.1-runtime-ubuntu24.04
 
-# 镜像内置的源是 ports.ubuntu.com（arm64）+ developer.download.nvidia.com，内网均不可达；
-# 清掉后统一换成内网镜像源（运行时不需要 CUDA 源，CUDA runtime 库已随基础镜像提供）
+# The image's built-in sources are ports.ubuntu.com (arm64) + developer.download.nvidia.com, both unreachable on the intranet;
+# remove them and switch to intranet mirrors (CUDA sources are not needed at runtime; CUDA runtime libs ship with the base image)
 ARG TARGETARCH=arm64
 RUN set -eu; \
     case "${TARGETARCH}" in \

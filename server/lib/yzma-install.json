@@ -1,16 +1,15 @@
 {
   "version": 2,
-  "tag": "v0.7.0",
-  "upstream_tag": "b11669",
+  "tag": "b12977",
   "arch": "arm64",
   "os": "darwin",
   "processor": "metal",
-  "manifest_sha256": "f8fac86089bf92657fd33fa1ea0f2ee147b4c729567a99610c64a150d7ca97d3",
-  "installed": "2026-10-30T16:30:24.027313Z",
+  "manifest_sha256": "a85da9d13d125e402a0489d34e1af1ca72aecbf7089916f1116a85c8662f7560",
+  "installed": "2026-12-16T06:16:39.710787Z",
   "assets": [
     {
-      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11669/llama-b11669-bin-macos-arm64.tar.gz",
-      "sha256": "dbed55493d72bc1ba2babc8770d669c2289b5bc4ee9fb2a4dfc158d45b7d13fd"
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-arm64.tar.gz",
+      "sha256": "3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9"
     }
   ]
 }

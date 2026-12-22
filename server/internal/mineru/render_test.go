@@ -20,15 +20,15 @@ func TestMarkdownTitlePrefix(t *testing.T) {
 
 func TestMarkdownTrailingEnglishTitleIsLevelOne(t *testing.T) {
 	blocks := []Block{
-		{Type: TypeDocTitle, Content: "超声清洗与激光预处理对减反膜阈值的影响"},
-		{Type: TypeTitle, Content: "1 实验装置及实验过程"},
-		{Type: TypeTitle, Content: "参考文献："},
+		{Type: TypeDocTitle, Content: "Effects of ultrasonic cleaning and laser conditioning on the antireflection coating threshold"},
+		{Type: TypeTitle, Content: "1 Experimental setup and procedure"},
+		{Type: TypeTitle, Content: "References:"},
 		{Type: TypeRefText, Content: "[1] ref"},
 		{Type: TypeTitle, Content: "Effects of ultrasonics cleaning and laser conditioning on the laser induced damage threshold of the antireflection"},
 	}
 	got := Markdown(blocks)
-	want := "# 超声清洗与激光预处理对减反膜阈值的影响\n\n## 1 实验装置及实验过程\n\n" +
-		"## 参考文献：\n\n[1] ref\n\n" +
+	want := "# Effects of ultrasonic cleaning and laser conditioning on the antireflection coating threshold\n\n## 1 Experimental setup and procedure\n\n" +
+		"## References:\n\n[1] ref\n\n" +
 		"# Effects of ultrasonics cleaning and laser conditioning on the laser induced damage threshold of the antireflection"
 	if got != want {
 		t.Errorf("got %q\nwant %q", got, want)
@@ -40,11 +40,11 @@ func TestMarkdownReferenceGroup(t *testing.T) {
 		{Type: TypeTitle, Content: "# References"},
 		{Type: TypeRefText, Content: "[1] first"},
 		{Type: TypeRefText, Content: "[2] second  "},
-		{Type: TypeRefText, Content: ""}, // 空条目跳过但不打断分组
+		{Type: TypeRefText, Content: ""}, // empty entries are skipped but do not break the group
 		{Type: TypeRefText, Content: "[3] third"},
 		{Type: TypeText, Content: "after"},
 	}
-	// 上游 ReferenceGroup 用 "   \n"（三空格硬换行）逐条换行，而不是空行分段。
+	// Upstream ReferenceGroup breaks entries with "   \n" (three-space hard break), not blank-line paragraphs.
 	want := "# References\n\n[1] first   \n[2] second   \n[3] third\n\nafter"
 	if got := Markdown(blocks); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
@@ -57,7 +57,7 @@ func TestMarkdownImagePlaceholder(t *testing.T) {
 		{Type: TypeImage, ImageName: "abc.jpg"},
 		{Type: TypeChart, ImageName: "def.jpg",
 			Content: "<details>\n<summary>line</summary>\n\n| a | b |\n</details>"},
-		{Type: TypeImage}, // 无素材无内容：跳过
+		{Type: TypeImage}, // no asset and no content: skip
 	}
 	want := "before\n\n![](images/abc.jpg)\n\n![](images/def.jpg)\n\n" +
 		"<details>\n<summary>line</summary>\n\n| a | b |\n</details>"
@@ -70,11 +70,11 @@ func TestMarkdownPageLocalHeadings(t *testing.T) {
 	// Markdown is assembled page by page: a section heading that happens to be
 	// the first heading on page 2 must stay level 2, not become a document title.
 	blocks := []Block{
-		{Type: TypeTitle, Content: "2 结果与讨论"},
-		{Type: TypeTitle, Content: "2.1 测试结果分析"},
+		{Type: TypeTitle, Content: "2 Results and discussion"},
+		{Type: TypeTitle, Content: "2.1 Analysis of test results"},
 	}
 	got := MarkdownWithOptions(blocks, MarkdownOptions{PageIndex: 1})
-	want := "## 2 结果与讨论\n\n## 2.1 测试结果分析"
+	want := "## 2 Results and discussion\n\n## 2.1 Analysis of test results"
 	if got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}

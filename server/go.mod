@@ -3,14 +3,14 @@ module mineru/server
 go 1.26.0
 
 require (
-	github.com/hybridgroup/yzma v1.30.0
+	github.com/ebitengine/purego v0.10.0
+	github.com/hybridgroup/yzma v1.35.0
 	github.com/klippa-app/go-pdfium v1.21.3
 	golang.org/x/image v0.30.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	github.com/ebitengine/purego v0.10.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jolestar/go-commons-pool/v2 v2.1.2 // indirect
 	github.com/jupiterrider/ffi v0.8.0 // indirect

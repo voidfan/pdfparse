@@ -30,34 +30,34 @@ type ServerConfig struct {
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout   time.Duration `yaml:"shutdown_timeout"`
 	JanitorInterval   time.Duration `yaml:"janitor_interval"`
-	MaxUploadMB       int           `yaml:"max_upload_mb"`       // 单文件上限（MiB，MinerU 默认 200）
-	WaitMaxPages      int           `yaml:"wait_max_pages"`      // 兼容保留（V1 API 使用 wait_timeout）
-	MaxFilesPerJob    int           `yaml:"max_files_per_job"`   // 单任务文件数上限（默认 100）
-	MaxConcurrentJobs int           `yaml:"max_concurrent_jobs"` // 同时运行的解析任务数（默认 1）
-	MaxQueuedJobs     int           `yaml:"max_queued_jobs"`     // 排队+运行任务上限（默认 100；满时返回 429）
-	JobTimeout        time.Duration `yaml:"job_timeout"`         // 单任务执行超时（默认 60m；0=使用默认值）
-	// QueueTimeout 只约束任务在队列中的等待时间；JobTimeout 从任务真正
-	// 开始运行后计时。两者分开后，大批量导入不会因为排在后面而被判超时。
-	QueueTimeout       time.Duration `yaml:"queue_timeout"`        // 单任务排队超时（默认 2h；0=使用默认值）
-	FileRetentionHours int           `yaml:"file_retention_hours"` // 文件/任务保留时长（默认 24）
-	AllowHTTPSource    bool          `yaml:"allow_http_source"`    // 允许 http:// 的 url 源
-	AllowLocalSource   bool          `yaml:"allow_local_source"`   // 允许 local 源（默认关闭）
+	MaxUploadMB       int           `yaml:"max_upload_mb"`       // Per-file limit (MiB, MinerU default 200)
+	WaitMaxPages      int           `yaml:"wait_max_pages"`      // Kept for compatibility (V1 API uses wait_timeout)
+	MaxFilesPerJob    int           `yaml:"max_files_per_job"`   // Max files per job (default 100)
+	MaxConcurrentJobs int           `yaml:"max_concurrent_jobs"` // Number of parse jobs running concurrently (default 1)
+	MaxQueuedJobs     int           `yaml:"max_queued_jobs"`     // Max queued + running jobs (default 100; returns 429 when full)
+	JobTimeout        time.Duration `yaml:"job_timeout"`         // Per-job execution timeout (default 60m; 0=use default)
+	// QueueTimeout only limits how long a job waits in the queue; JobTimeout starts
+	// counting once the job actually begins running. With them separate, a large batch import does not time out just because it was queued late.
+	QueueTimeout       time.Duration `yaml:"queue_timeout"`        // Per-job queue timeout (default 2h; 0=use default)
+	FileRetentionHours int           `yaml:"file_retention_hours"` // File/job retention hours (default 24)
+	AllowHTTPSource    bool          `yaml:"allow_http_source"`    // Allow http:// URL sources
+	AllowLocalSource   bool          `yaml:"allow_local_source"`   // Allow local sources (off by default)
 }
 
-// APIConfig 是 API 层的限额、超时与兼容行为参数；代码中不再写死这些值。
+// APIConfig holds API-layer limits, timeouts, and compatibility behavior; these values are no longer hardcoded.
 type APIConfig struct {
-	MaxJSONBodyMB        int           `yaml:"max_json_body_mb"`     // JSON 请求体上限
-	MaxInlineMB          int           `yaml:"max_inline_mb"`        // inline 源解码后上限
-	MaxPagesPerFile      int           `yaml:"max_pages_per_file"`   // 单次解析选中页数上限（解析前强制）
-	DefaultWaitTimeout   time.Duration `yaml:"default_wait_timeout"` // 同步 /v1/file_parse 默认等待
-	MaxWaitTimeout       time.Duration `yaml:"max_wait_timeout"`     // wait_timeout 允许的最大值
-	LegacyWaitTimeout    time.Duration `yaml:"legacy_wait_timeout"`  // 3.x /file_parse 等待上限；0=一直等待
-	LegacyMaxPageID      int           `yaml:"legacy_max_page_id"`   // start/end_page_id 上限（0 起）
-	LegacyBackend        string        `yaml:"legacy_backend"`       // 旧版响应 backend 字段
-	MaxFormFieldBytes    int64         `yaml:"max_form_field_bytes"` // 旧版 multipart 标量字段上限
-	UploadTTL            time.Duration `yaml:"upload_ttl"`           // 上传会话默认有效期
-	MaxUploadTTL         time.Duration `yaml:"max_upload_ttl"`       // 上传会话最大有效期
-	URLFetchTimeout      time.Duration `yaml:"url_fetch_timeout"`    // url 源下载超时
+	MaxJSONBodyMB        int           `yaml:"max_json_body_mb"`     // Max JSON request body
+	MaxInlineMB          int           `yaml:"max_inline_mb"`        // Max decoded inline source
+	MaxPagesPerFile      int           `yaml:"max_pages_per_file"`   // Max pages selected per parse (enforced before parsing)
+	DefaultWaitTimeout   time.Duration `yaml:"default_wait_timeout"` // Default wait for synchronous /v1/file_parse
+	MaxWaitTimeout       time.Duration `yaml:"max_wait_timeout"`     // Max allowed wait_timeout
+	LegacyWaitTimeout    time.Duration `yaml:"legacy_wait_timeout"`  // 3.x /file_parse wait limit; 0=wait indefinitely
+	LegacyMaxPageID      int           `yaml:"legacy_max_page_id"`   // Max start/end_page_id (0-based)
+	LegacyBackend        string        `yaml:"legacy_backend"`       // Legacy response backend field
+	MaxFormFieldBytes    int64         `yaml:"max_form_field_bytes"` // Legacy multipart scalar field limit
+	UploadTTL            time.Duration `yaml:"upload_ttl"`           // Default upload session TTL
+	MaxUploadTTL         time.Duration `yaml:"max_upload_ttl"`       // Max upload session TTL
+	URLFetchTimeout      time.Duration `yaml:"url_fetch_timeout"`    // URL source download timeout
 	FileListDefaultLimit int           `yaml:"file_list_default_limit"`
 	FileListMaxLimit     int           `yaml:"file_list_max_limit"`
 	JobListDefaultLimit  int           `yaml:"job_list_default_limit"`
@@ -74,26 +74,26 @@ type ModelConfig struct {
 	CtxSize   int     `yaml:"ctx_size"`
 	MaxTokens int     `yaml:"max_tokens"`
 	Temp      float32 `yaml:"temp"`
-	// UBatch 是 llama.cpp 的 n_ubatch（物理批大小）。版面图 ~1.4k 视觉 token，
-	// 默认 512 要分 3 批前填；2048 可一次吃掉整张版面图。0 = 用库默认。
+	// UBatch is llama.cpp's n_ubatch (physical batch size). A layout image has ~1.4k vision tokens;
+	// the default 512 needs 3 prefill batches; 2048 can consume a whole layout image at once. 0 = use library default.
 	UBatch int `yaml:"n_ubatch"`
-	// FlashAttn: auto | on | off。空/auto 沿用 llama.cpp 默认判定。
+	// FlashAttn: auto | on | off. Empty/auto uses llama.cpp's default decision.
 	FlashAttn string `yaml:"flash_attn"`
-	// Slots 是多序列合批槽位数（llama n_seq_max）：同时在解的请求数上限。
-	// ctx_size 会均分为 Slots 份作为每条序列的 prompt+生成预算；1 = 关闭合批。
+	// Slots is the number of multi-sequence batching slots (llama n_seq_max): the max number of requests decoding at once.
+	// ctx_size is split evenly into Slots parts as each sequence's prompt+generation budget; 1 = disable batching.
 	Slots int `yaml:"n_batch_slots"`
-	// KVUnified 打开 llama 的 kv_unified（所有序列共用一整块 KV）。默认关闭：
-	// 合批的前提是每条序列独占 ctx_size/n_batch_slots 的 KV，共用时 n_ctx 被
-	// 多条序列争抢，llama_decode 会返回 rc=1（NoKvSlot）。
+	// KVUnified enables llama's kv_unified (all sequences share one KV block). Off by default:
+	// batching requires each sequence to own ctx_size/n_batch_slots of KV; when shared, n_ctx is
+	// contested by multiple sequences and llama_decode returns rc=1 (NoKvSlot).
 	KVUnified bool `yaml:"kv_unified"`
-	// Rescue 打开「救援上下文」：主上下文把 ctx_size 按 n_batch_slots 切开，
-	// 单条请求只有 ctx_size/slots 的物理上限，超出的请求会被截断/降级。开启后
-	// 第一次需要时懒创建一个 n_seq_max=1 的第二个上下文（额外约 0.5GB KV），
-	// 让这类请求独占重跑一次，保住完整内容。内存紧张可关闭。
+	// Rescue enables the "rescue context": the main context splits ctx_size by n_batch_slots,
+	// so a single request has a physical limit of ctx_size/slots and larger requests are truncated/degraded. When enabled,
+	// a second n_seq_max=1 context (about 0.5GB extra KV) is lazily created on first need,
+	// letting such requests rerun exclusively once and keep full content. Can be disabled when memory is tight.
 	Rescue bool `yaml:"rescue"`
-	// RescueCtx 是救援上下文的 n_ctx；0 = 与 ctx_size 相同。
+	// RescueCtx is the rescue context's n_ctx; 0 = same as ctx_size.
 	RescueCtx int `yaml:"rescue_ctx"`
-	// LLAMALog 打开 llama.cpp 自身的日志（诊断 KV 布局/分配失败时用）。
+	// LLAMALog enables llama.cpp's own logging (for diagnosing KV layout/allocation failures).
 	LLAMALog bool `yaml:"llama_log"`
 }
 
@@ -101,9 +101,9 @@ type InferenceConfig struct {
 	Concurrency    int           `yaml:"concurrency"`
 	PerPageTimeout time.Duration `yaml:"per_page_timeout"`
 	MaxPixels      int           `yaml:"max_pixels"`
-	// PromptReserve 是 ctx_size 中预留给 prompt/vision token 的余量。
+	// PromptReserve is the headroom in ctx_size reserved for prompt/vision tokens.
 	PromptReserve int `yaml:"prompt_reserve"`
-	// MaxInputPixels / MaxImageDimension 是输入图像解码尺寸上限（防解压炸弹）。
+	// MaxInputPixels / MaxImageDimension are input image decode size limits (decompression-bomb protection).
 	MaxInputPixels     int           `yaml:"max_input_pixels"`
 	MaxImageDimension  int           `yaml:"max_image_dimension"`
 	PDFInstanceTimeout time.Duration `yaml:"pdf_instance_timeout"`
@@ -114,28 +114,28 @@ type InferenceConfig struct {
 
 type PipelineConfig struct {
 	RenderPrefetch int `yaml:"render_prefetch"`
-	RunConcurrency int `yaml:"run_concurrency"` // 同时在跑的任务数上限
-	// PageConcurrency 是同一任务内并发处理的页数：>1 时下一页的布局检测
-	// 与上一页的区域识别重叠，合批解码才能持续有活干。
+	RunConcurrency int `yaml:"run_concurrency"` // Max concurrently running jobs
+	// PageConcurrency is the number of pages processed concurrently within one job: with >1, the next page's layout detection
+	// overlaps the previous page's region recognition, so batched decoding keeps having work.
 	PageConcurrency int `yaml:"page_concurrency"`
 
-	// MinerU 版面处理参数（默认值与 mineru-vl-utils / docvortex 对齐）。
-	TwoStage          bool    `yaml:"two_stage"`            // 两阶段（布局检测→区域识别）
-	RenderDPI         int     `yaml:"render_dpi"`           // PDF 渲染 DPI
-	RenderMaxEdge     int     `yaml:"render_max_edge"`      // 渲染图像长边上限（px）
-	LayoutImageSize   int     `yaml:"layout_image_size"`    // 布局检测输入边长
-	MinImageEdge      int     `yaml:"min_image_edge"`       // 区域裁剪短边下限
-	MaxImageEdgeRatio float64 `yaml:"max_image_edge_ratio"` // 区域裁剪最大长短边比
-	ImageAnalysis     bool    `yaml:"image_analysis"`       // image/chart 图像分析
-	// ImageAnalysisImages 决定普通 image 块是否也做图像分析；默认 false，只分析 chart。
+	// MinerU layout processing params (defaults aligned with mineru-vl-utils / docvortex).
+	TwoStage          bool    `yaml:"two_stage"`            // Two-stage (layout detection → region recognition)
+	RenderDPI         int     `yaml:"render_dpi"`           // PDF render DPI
+	RenderMaxEdge     int     `yaml:"render_max_edge"`      // Max long edge of rendered image (px)
+	LayoutImageSize   int     `yaml:"layout_image_size"`    // Layout detection input edge length
+	MinImageEdge      int     `yaml:"min_image_edge"`       // Min short edge of region crop
+	MaxImageEdgeRatio float64 `yaml:"max_image_edge_ratio"` // Max long/short edge ratio of region crop
+	ImageAnalysis     bool    `yaml:"image_analysis"`       // Image analysis for image/chart
+	// ImageAnalysisImages controls whether plain image blocks also get image analysis; default false, only charts are analyzed.
 	ImageAnalysisImages bool `yaml:"image_analysis_images"`
-	// IncludeChartDetails 决定 <details> 图表数据是否进入 markdown。
-	// 关闭时仍保留在 structured_content/middle_json 中，只是不参与 markdown 分块。
+	// IncludeChartDetails controls whether <details> chart data goes into markdown.
+	// When off, it is still kept in structured_content/middle_json, just not part of markdown chunking.
 	IncludeChartDetails       bool    `yaml:"include_chart_details"`
-	ImageAnalysisMinEdge      int     `yaml:"image_analysis_min_edge"` // image/chart 裁剪短边下限（0=沿用 min_image_edge）
-	ImageAnalysisMargin       float64 `yaml:"image_analysis_margin"`   // image/chart 裁剪外扩比例（0=不外扩）
-	LayoutDedupIoU            float64 `yaml:"layout_dedup_iou"`        // 布局框去重 IoU 阈值
-	InternalBlockRatio        float64 `yaml:"internal_block_ratio"`    // 表格内部块/图内标题覆盖率阈值
+	ImageAnalysisMinEdge      int     `yaml:"image_analysis_min_edge"` // Min short edge of image/chart crop (0=use min_image_edge)
+	ImageAnalysisMargin       float64 `yaml:"image_analysis_margin"`   // Image/chart crop margin ratio (0=no margin)
+	LayoutDedupIoU            float64 `yaml:"layout_dedup_iou"`        // IoU threshold for layout box dedup
+	InternalBlockRatio        float64 `yaml:"internal_block_ratio"`    // Coverage threshold for blocks inside tables / captions inside images
 	ImageAnalysisMinBlockSize float64 `yaml:"image_analysis_min_block_size"`
 	ImageAnalysisMinBlockArea float64 `yaml:"image_analysis_min_block_area"`
 }
@@ -149,7 +149,7 @@ func defaults() Config {
 	return Config{
 		Server: ServerConfig{
 			Port:               8080,
-			ReadTimeout:        10 * time.Minute, // 覆盖请求体读取；200MB 上传不能被 30s 截断
+			ReadTimeout:        10 * time.Minute, // Covers request body reads; a 200MB upload must not be cut off after 30s
 			ReadHeaderTimeout:  10 * time.Second,
 			IdleTimeout:        120 * time.Second,
 			ShutdownTimeout:    60 * time.Second,
@@ -215,14 +215,14 @@ func defaults() Config {
 			LayoutImageSize:   1036,
 			MinImageEdge:      28,
 			MaxImageEdgeRatio: 50,
-			// 与 MinerU V1 服务一致：默认开启 image/chart 的 "Image Analysis:"，
-			// 图表会输出 <details> 数据表，图片块输出 ![](images/<name>)。
+			// Consistent with the MinerU V1 service: "Image Analysis:" for image/chart is on by default,
+			// charts output a <details> data table, image blocks output ![](images/<name>).
 			ImageAnalysis: true,
-			// 普通 image 块默认不做图像分析，只分析 chart：装饰性照片/截图
-			// 容易被小模型幻觉成文本。需要时设置 MU_PIPELINE_IMAGE_ANALYSIS_IMAGES=true。
+			// Plain image blocks skip image analysis by default; only charts are analyzed: decorative photos/screenshots
+			// are easily hallucinated into text by small models. Set MU_PIPELINE_IMAGE_ANALYSIS_IMAGES=true when needed.
 			ImageAnalysisImages: false,
-			// 图表数据默认只进 structured_content/middle_json，不进入 markdown；
-			// 需要把 <details> 一起索引时设置 MU_PIPELINE_INCLUDE_CHART_DETAILS=true。
+			// Chart data goes only into structured_content/middle_json by default, not markdown;
+			// set MU_PIPELINE_INCLUDE_CHART_DETAILS=true to index <details> as well.
 			IncludeChartDetails:       false,
 			LayoutDedupIoU:            0.9,
 			InternalBlockRatio:        0.9,
@@ -259,8 +259,8 @@ func Load(yamlPath string) (Config, error) {
 	return cfg, nil
 }
 
-// normalize 修补零值/负值并保持关联参数自洽，避免运行期出现零超时、
-// ticker panic 或默认值大于上限等问题。
+// normalize fixes zero/negative values and keeps related params consistent, avoiding runtime zero timeouts,
+// ticker panics, or defaults exceeding limits.
 func (c *Config) normalize() {
 	d := defaults()
 	if c.Server.Port <= 0 {
@@ -392,22 +392,22 @@ func (c *Config) normalize() {
 		c.Inference.PDFPoolMaxTotal = c.Inference.PDFPoolMaxIdle
 	}
 
-	// n_ubatch 必须 <= n_ctx（llama.cpp 按 ubatch 分配计算缓冲）；负数视为未设置。
+	// n_ubatch must be <= n_ctx (llama.cpp allocates compute buffers by ubatch); negative means unset.
 	if c.Model.UBatch < 0 {
 		c.Model.UBatch = 0
 	}
 	if c.Model.CtxSize > 0 && c.Model.UBatch > c.Model.CtxSize {
 		c.Model.UBatch = c.Model.CtxSize
 	}
-	// 合批槽位：上限 8（再多对单卡无收益），下限 1（= 关闭合批）。
+	// Batch slots: max 8 (more gives no gain on a single GPU), min 1 (= disable batching).
 	if c.Model.Slots <= 0 {
 		c.Model.Slots = d.Model.Slots
 	}
 	if c.Model.Slots > 8 {
 		c.Model.Slots = 8
 	}
-	// 救援上下文：负数视为「与 ctx_size 相同」；比 ctx_size 还小没有意义
-	// （它的价值就在于比 per-sequence 预算大），但允许显式设小以省内存。
+	// Rescue context: negative means "same as ctx_size"; smaller than ctx_size is pointless
+	// (its value is being larger than the per-sequence budget), but explicitly smaller is allowed to save memory.
 	if c.Model.RescueCtx < 0 {
 		c.Model.RescueCtx = 0
 	}

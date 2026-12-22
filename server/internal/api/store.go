@@ -18,8 +18,8 @@ import (
 	"time"
 )
 
-// 默认值：仅作为 api.Options 未显式配置时的兜底；生产运行时应由
-// config.yaml（server/api 段）提供全部取值。
+// Defaults: fallbacks used only when api.Options is not explicitly configured; in production,
+// config.yaml (server/api section) should supply all values.
 const (
 	defaultRetention       = 24 * time.Hour
 	defaultUploadTTL       = time.Hour
@@ -36,12 +36,12 @@ const (
 	defaultURLFetchTimeout = 60 * time.Second
 )
 
-// ErrTooLarge 表示输入超过大小上限。
+// ErrTooLarge indicates the input exceeds the size limit.
 var ErrTooLarge = errors.New("file exceeds maximum size")
 
 var sha256Re = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-// Store 是内容寻址的 blob 存储 + 内存文件/上传元数据。
+// Store is a content-addressed blob store + in-memory file/upload metadata.
 type Store struct {
 	mu        sync.RWMutex
 	root      string
@@ -59,7 +59,7 @@ type Store struct {
 	maxFileLimit     int
 }
 
-// storeOptions 是存储层的运行时参数（全部来自配置）。
+// storeOptions are the storage layer's runtime parameters (all from config).
 type storeOptions struct {
 	Retention        time.Duration
 	UploadTTL        time.Duration
@@ -93,7 +93,7 @@ type uploadRecord struct {
 	FileID    string
 }
 
-// NewStore 创建存储；root 为空时使用进程级临时目录（Close 时删除）。
+// NewStore creates the store; when root is empty it uses a process-level temp directory (removed on Close).
 func NewStore(root string, opts storeOptions) (*Store, error) {
 	owned := false
 	if root == "" {
@@ -144,7 +144,7 @@ func NewStore(root string, opts storeOptions) (*Store, error) {
 	return s, nil
 }
 
-// Close 删除由 NewStore 创建的临时目录。
+// Close removes the temp directory created by NewStore.
 func (s *Store) Close() error {
 	if !s.owned {
 		return nil
@@ -188,7 +188,7 @@ func (s *Store) writeBlob(sha string, data []byte) error {
 	return nil
 }
 
-// moveBlob 把临时文件原子移动到内容寻址路径。
+// moveBlob atomically moves a temp file to its content-addressed path.
 func (s *Store) moveBlob(sha, tmpPath string) error {
 	p := s.blobPath(sha)
 	if _, err := os.Stat(p); err == nil {
@@ -205,7 +205,7 @@ func (s *Store) readBlob(sha string) ([]byte, error) {
 	return os.ReadFile(s.blobPath(sha))
 }
 
-// ReadBlob 读取内部 blob（不经过文件视图）。
+// ReadBlob reads an internal blob (bypassing the file view).
 func (s *Store) ReadBlob(sha string) ([]byte, error) { return s.readBlob(sha) }
 
 func int64Ptr(v int64) *int64 { return &v }
@@ -226,13 +226,13 @@ func (s *Store) fileObject(rec *fileRecord) fileObject {
 	return obj
 }
 
-// PutSourceBytes 写入内部源 blob 并返回 sha（不创建文件视图）。
+// PutSourceBytes writes an internal source blob and returns its sha (does not create a file view).
 func (s *Store) PutSourceBytes(data []byte) (string, error) {
 	sha := sha256Hex(data)
 	return sha, s.writeBlob(sha, data)
 }
 
-// HasBlob 报告内容是否已在缓存中并返回大小。
+// HasBlob reports whether the content is already cached and returns its size.
 func (s *Store) HasBlob(sha string) (int64, bool) {
 	st, err := os.Stat(s.blobPath(sha))
 	if err != nil || !st.Mode().IsRegular() {
@@ -241,14 +241,14 @@ func (s *Store) HasBlob(sha string) (int64, bool) {
 	return st.Size(), true
 }
 
-// AddSourceFile 为已写入的 blob 创建源文件视图。
+// AddSourceFile creates a source file view for an already written blob.
 func (s *Store) AddSourceFile(filename, sha string, size int64) fileObject {
 	id := s.registerBlobFile(filename, sha, size)
 	rec, _ := s.fileLookup(id)
 	return s.fileObject(&rec)
 }
 
-// PutSourceStream 流式写入内部源 blob；超过 max 返回 ErrTooLarge。
+// PutSourceStream streams an internal source blob; returns ErrTooLarge when it exceeds max.
 func (s *Store) PutSourceStream(r io.Reader, max int64) (string, int64, error) {
 	tmp, err := os.CreateTemp(s.root, "src-*")
 	if err != nil {
@@ -277,7 +277,7 @@ func (s *Store) PutSourceStream(r io.Reader, max int64) (string, int64, error) {
 	return sha, n, nil
 }
 
-// registerSource 写入 blob 并注册为源文件（purpose=parse）。
+// registerSource writes a blob and registers it as a source file (purpose=parse).
 func (s *Store) registerSource(filename string, data []byte) (string, error) {
 	sha := sha256Hex(data)
 	if err := s.writeBlob(sha, data); err != nil {
@@ -303,7 +303,7 @@ func (s *Store) registerBlobFile(filename, sha string, size int64) string {
 	return rec.ID
 }
 
-// CreateOutputFile 保存解析产物并返回 file_id 与字节数。
+// CreateOutputFile saves a parse output and returns file_id and byte count.
 func (s *Store) CreateOutputFile(filename string, data []byte, jobID string) (string, int64, error) {
 	sha := sha256Hex(data)
 	if err := s.writeBlob(sha, data); err != nil {
@@ -338,7 +338,7 @@ func (s *Store) getFileLocked(id string) (*fileRecord, bool) {
 	return rec, true
 }
 
-// GetFile 返回文件对象，不存在/过期返回 404。
+// GetFile returns a file object; returns 404 when missing/expired.
 func (s *Store) GetFile(id string) (fileObject, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,7 +349,7 @@ func (s *Store) GetFile(id string) (fileObject, error) {
 	return s.fileObject(rec), nil
 }
 
-// fileLookup 返回文件元数据副本（内部解析用）。
+// fileLookup returns a copy of file metadata (for internal parsing).
 func (s *Store) fileLookup(id string) (fileRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,7 +360,7 @@ func (s *Store) fileLookup(id string) (fileRecord, bool) {
 	return *rec, true
 }
 
-// FileBytes 返回源/产物文件的字节（内部使用，不做下载权限检查）。
+// FileBytes returns the bytes of a source/output file (internal use, no download permission check).
 func (s *Store) FileBytes(id string) ([]byte, string, error) {
 	rec, ok := s.fileLookup(id)
 	if !ok {
@@ -376,7 +376,7 @@ func (s *Store) FileBytes(id string) ([]byte, string, error) {
 	return data, rec.Filename, nil
 }
 
-// ReadFileContent 是 GET /v1/files/{id}/content 的语义：只允许下载解析产物。
+// ReadFileContent is the semantics of GET /v1/files/{id}/content: only parse outputs may be downloaded.
 func (s *Store) ReadFileContent(id string) ([]byte, error) {
 	rec, ok := s.fileLookup(id)
 	if !ok {
@@ -403,7 +403,7 @@ func (s *Store) DeleteFile(id string) error {
 	return nil
 }
 
-// ListFiles 按创建时间排序并支持游标分页。
+// ListFiles sorts by creation time and supports cursor pagination.
 func (s *Store) ListFiles(after string, limit int, order, purpose string) fileListResponse {
 	if limit <= 0 {
 		limit = s.defaultFileLimit
@@ -474,7 +474,7 @@ func validPurpose(p string) bool {
 	return false
 }
 
-// uploadResponseLocked 调用方必须持有 s.mu。
+// uploadResponseLocked: the caller must hold s.mu.
 func (s *Store) uploadResponseLocked(rec *uploadRecord, baseURL string, exposeURL bool) uploadResponse {
 	resp := uploadResponse{
 		ID:        rec.ID,
@@ -502,7 +502,7 @@ func (s *Store) uploadResponseLocked(rec *uploadRecord, baseURL string, exposeUR
 	return resp
 }
 
-// CreateUpload 创建上传会话；命中已有 sha 时直接完成并返回 file。
+// CreateUpload creates an upload session; on an existing sha hit it completes directly and returns the file.
 func (s *Store) CreateUpload(req createUploadRequest, baseURL string) (uploadResponse, error) {
 	if req.Filename == "" {
 		return uploadResponse{}, invalidRequest("filename is required", "filename")
@@ -554,7 +554,7 @@ func (s *Store) CreateUpload(req createUploadRequest, baseURL string) (uploadRes
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// sha 命中：直接创建文件对象并标记上传完成。
+	// sha hit: create the file object directly and mark the upload complete.
 	if req.SHA256Sum != nil {
 		if st, err := os.Stat(s.blobPath(*req.SHA256Sum)); err == nil && st.Mode().IsRegular() {
 			if st.Size() != req.Bytes {
@@ -611,7 +611,7 @@ func (s *Store) uploadTempPath(id string) string {
 	return filepath.Join(s.uploads, id)
 }
 
-// StoreUploadStream 流式保存待完成上传的原始字节并校验声明大小。
+// StoreUploadStream streams the raw bytes of a pending upload and validates the declared size.
 func (s *Store) StoreUploadStream(id string, r io.Reader) error {
 	s.mu.Lock()
 	rec, err := s.getUploadLocked(id)
@@ -646,7 +646,7 @@ func (s *Store) StoreUploadStream(id string, r io.Reader) error {
 	return nil
 }
 
-// CompleteUpload 校验大小/哈希，写入 blob 并创建文件对象。
+// CompleteUpload validates size/hash, writes the blob, and creates the file object.
 func (s *Store) CompleteUpload(id string, shaOpt *string) (uploadResponse, error) {
 	if shaOpt != nil && !sha256Re.MatchString(*shaOpt) {
 		return uploadResponse{}, invalidRequest("sha256sum must be 64 lowercase hex characters", "sha256sum")
@@ -708,7 +708,7 @@ func (s *Store) CancelUpload(id string) (uploadResponse, error) {
 	return s.uploadResponseLocked(rec, "", false), nil
 }
 
-// CollectExpired 清理过期的文件/上传记录与无引用 blob。
+// CollectExpired cleans up expired file/upload records and unreferenced blobs.
 func (s *Store) CollectExpired() int {
 	now := time.Now().Unix()
 	removed := 0
@@ -734,7 +734,7 @@ func (s *Store) CollectExpired() int {
 	}
 	s.mu.Unlock()
 
-	// 无引用且超过保留期的 blob 删除。
+	// Delete blobs that are unreferenced and older than the retention period.
 	cutoff := time.Now().Add(-s.retention)
 	_ = filepath.WalkDir(s.blobs, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

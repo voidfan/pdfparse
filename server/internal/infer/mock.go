@@ -9,7 +9,7 @@ import (
 	"mineru/server/internal/prompt"
 )
 
-// mockBackend 是纯 Go 假后端：输出确定性 markdown，可模拟时延，尊重 ctx 取消。
+// mockBackend is a pure-Go fake backend: it emits deterministic markdown, can simulate latency, and honors ctx cancellation.
 type mockBackend struct {
 	latency time.Duration
 }

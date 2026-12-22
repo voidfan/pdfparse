@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// OTSL（Open Table Structure Language）标记。
+// OTSL (Open Table Structure Language) markers.
 const (
 	otslNL   = "<nl>"
 	otslFCEL = "<fcel>"
@@ -30,9 +30,9 @@ type otslCell struct {
 	endCol   int
 }
 
-// ConvertOTSLToHTML 把 OTSL 表格内容转换为 HTML（移植
-// mineru-vl-utils post_process.otsl2html.convert_otsl_to_html）。
-// 已经是 <table>…</table> 的内容原样返回。
+// ConvertOTSLToHTML converts OTSL table content to HTML (ported from
+// mineru-vl-utils post_process.otsl2html.convert_otsl_to_html).
+// Content already wrapped in <table>…</table> is returned as-is.
 func ConvertOTSLToHTML(content string) string {
 	trimmed := strings.TrimSpace(content)
 	if strings.HasPrefix(strings.ToLower(trimmed), "<table") &&
@@ -51,8 +51,8 @@ func ConvertOTSLToHTML(content string) string {
 	return otslExportHTML(cells, len(rows), maxRowLen(rows))
 }
 
-// otslExtractTokensAndText 同时返回 token 序列与"文本/token 交错"序列。
-// Python 用 re.split 的捕获组保留 token，这里按匹配位置重建。
+// otslExtractTokensAndText returns both the token sequence and the "text/token interleaved" sequence.
+// Python uses re.split capture groups to keep tokens; here we rebuild from match positions.
 func otslExtractTokensAndText(s string) (tokens, texts []string) {
 	var locs [][]int
 	last := 0
@@ -68,7 +68,7 @@ func otslExtractTokensAndText(s string) (tokens, texts []string) {
 			start = pos + len(tok)
 		}
 	}
-	// 按出现位置排序（token 之间不会重叠）。
+	// Sort by position (tokens do not overlap).
 	for i := 1; i < len(locs); i++ {
 		for j := i; j > 0 && locs[j][0] < locs[j-1][0]; j-- {
 			locs[j], locs[j-1] = locs[j-1], locs[j]
@@ -95,7 +95,7 @@ func otslExtractTokensAndText(s string) (tokens, texts []string) {
 }
 
 func otslParseTexts(texts, tokens []string) ([]otslCell, [][]string) {
-	// 按 <nl> 把 token 切成行；连续 <nl> 产生的空组被丢弃。
+	// Split tokens into rows on <nl>; empty groups from consecutive <nl> are dropped.
 	var rows [][]string
 	var cur []string
 	for _, tok := range tokens {
@@ -115,7 +115,7 @@ func otslParseTexts(texts, tokens []string) ([]otslCell, [][]string) {
 		return nil, nil
 	}
 
-	// 补全矩阵，并按补全后的 token 序列重建 texts。
+	// Pad the matrix and rebuild texts from the padded token sequence.
 	maxCols := maxRowLen(rows)
 	for i := range rows {
 		for len(rows[i]) < maxCols {
@@ -237,7 +237,7 @@ func otslExportHTML(cells []otslCell, nrows, ncols int) string {
 	if len(cells) == 0 || nrows <= 0 || ncols <= 0 {
 		return ""
 	}
-	// 网格记录每个位置归属的单元格（多行/多列单元格覆盖其范围）。
+	// The grid records the cell owning each position (row/col spans cover their range).
 	grid := make([][]*otslCell, nrows)
 	for i := range grid {
 		grid[i] = make([]*otslCell, ncols)

@@ -5,13 +5,14 @@ import (
 	"image/color"
 )
 
-// toRGB 把 Go 图像转成 RGB24 行优先字节（每像素 3 字节，丢弃 alpha），
-// 供 mtmd.BitmapInit 直接使用。
+// toRGB converts a Go image into row-major RGB24 bytes (3 bytes per pixel, alpha
+// discarded), for direct use by mtmd.BitmapInit.
 //
-// 这条路径替代「PNG 编码 → stb_image 解码」：像素结果一致（Go 的 PNG 编码器
-// 按非预乘 NRGBA 写盘，stb_image 取 RGB 通道后丢弃 alpha），但省掉了每页
-// 数十到数百毫秒的压缩/解码开销。yzma_backend.go 只接收 *image.RGBA（PDF 渲染
-// 与 crop 的产物），其余类型用于兜底与测试。
+// This path replaces "PNG encode → stb_image decode": the pixel result is identical
+// (Go's PNG encoder writes non-premultiplied NRGBA, and stb_image takes the RGB
+// channels then drops alpha), but it saves the tens to hundreds of milliseconds of
+// compression/decoding per page. yzma_backend.go only accepts *image.RGBA (the
+// product of PDF rendering and cropping); the other types are for fallback and tests.
 func toRGB(img image.Image) (w, h int, pix []byte) {
 	b := img.Bounds()
 	w, h = b.Dx(), b.Dy()
@@ -22,7 +23,7 @@ func toRGB(img image.Image) (w, h int, pix []byte) {
 
 	switch src := img.(type) {
 	case *image.RGBA:
-		// image.RGBA 是 alpha 预乘的；反预乘后才是 PNG 里保存的像素。
+		// image.RGBA is alpha-premultiplied; only after un-premultiplying are these the pixels stored in a PNG.
 		for y := 0; y < h; y++ {
 			i := (b.Min.Y-src.Rect.Min.Y+y)*src.Stride + (b.Min.X-src.Rect.Min.X)*4
 			o := y * w * 3

@@ -1,0 +1,8 @@
+# Docker build context (server/ directory) exclusions.
+# Shared libraries are downloaded by yzma install in the Dockerfile; the host's lib/ is a macOS artifact and must never enter the image.
+bin/
+lib/
+dist/
+testdata/
+docs/
+*.log

@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-// apiError 是可直接写入响应信封的结构化错误。
+// apiError is a structured error that can be written directly to the response envelope.
 type apiError struct {
 	status int
 	detail ErrorDetail
@@ -35,7 +35,7 @@ func conflict(code, message string) *apiError {
 	return newAPIError(http.StatusConflict, "invalid_request_error", code, message, "")
 }
 
-// errorTypeForStatus 对齐 MinerU 的错误类型映射。
+// errorTypeForStatus aligns with MinerU's error type mapping.
 func errorTypeForStatus(status int) string {
 	switch {
 	case status == http.StatusUnauthorized:
@@ -49,7 +49,7 @@ func errorTypeForStatus(status int) string {
 	}
 }
 
-// writeAPIError 写错误信封；非 apiError 统一 500 internal_error。
+// writeAPIError writes the error envelope; non-apiError values are uniformly mapped to 500 internal_error.
 func (s *Server) writeAPIError(w http.ResponseWriter, err error) {
 	var ae *apiError
 	if !errors.As(err, &ae) {

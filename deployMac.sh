@@ -1,42 +1,44 @@
 #!/usr/bin/env bash
-# MinerU2.5 文档解析服务 —— macOS 原生部署脚本（Apple Silicon / Metal GPU）
+# MinerU2.5 document parsing service -- macOS native deploy script (Apple Silicon / Metal GPU)
 #
-# 不走 Docker（容器拿不到 Metal），直接在当前 Mac 上构建并运行：
-#   * llama.cpp 共享库使用 yzma 预编译的 Metal 版（arm64）；
-#   * Go 二进制用 -tags llamacpp 构建为 arm64 原生进程；
-#   * 子进程由 supervisor 托管，崩溃/OOM 后自动重启；stop 会连同 supervisor 一起停止；
-#   * model.ngl=99，主模型全部层 + mtmd 视觉编码器都 offload 到 GPU；
-#   * CPU 线程数默认取性能核数量，避免和 Metal 抢调度。
+# Does not use Docker (containers cannot access Metal); builds and runs directly on this Mac:
+#   * llama.cpp shared library uses the yzma prebuilt Metal version (arm64);
+#   * Go binary is built with -tags llamacpp as a native arm64 process;
+#   * Child process is supervised by supervisor, auto-restarts after crash/OOM; stop also stops supervisor;
+#   * model.ngl=99, all layers of the main model + mtmd vision encoder offloaded to GPU;
+#   * CPU thread count defaults to the number of performance cores to avoid competing with Metal scheduling.
 #
-# 用法:
-#   ./deployMac.sh              # 构建（按需）+ 后台启动（等同 up）
-#   ./deployMac.sh up           # 同上
-#   ./deployMac.sh fg           # 前台运行（Ctrl-C 停止，方便看日志）
-#   ./deployMac.sh down         # 停止服务（SIGTERM 优雅退出）
+# Usage:
+#   ./deployMac.sh              # build (on demand) + start in background (same as up)
+#   ./deployMac.sh up           # same as above
+#   ./deployMac.sh fg           # run in foreground (Ctrl-C to stop, convenient for viewing logs)
+#   ./deployMac.sh down         # stop the service (graceful exit via SIGTERM)
 #   ./deployMac.sh restart      # down + up
-#   ./deployMac.sh logs         # 跟踪日志
-#   ./deployMac.sh status       # 查看进程 / 健康状态
-#   ./deployMac.sh build        # 安装 Metal 共享库 + 构建二进制（不启动）
-#   ./deployMac.sh doctor       # 环境自检：Metal / 架构 / 库 / 模型 / 端口
-#   ./deployMac.sh clean        # 停止并删除构建产物与运行状态
+#   ./deployMac.sh logs         # follow logs
+#   ./deployMac.sh status       # show process / health status
+#   ./deployMac.sh build        # install Metal shared libraries + build binaries (does not start)
+#   ./deployMac.sh doctor       # doctor check: Metal / architecture / libraries / model / port
+#   ./deployMac.sh clean        # stop and remove build artifacts and runtime state
 #
-# 可用环境变量覆盖:
-#   HOST_PORT=8188              HTTP 端口
-#   MODEL_ROOT=<repo>/model     模型根目录（自动在 HF 缓存布局里找快照目录）
-#   MODEL_DIR=<dir>             直接包含 gguf 的目录（跳过自动查找）
-#   MAIN_GGUF / MMPROJ_GGUF     模型文件名（默认见下）
-#   LIBDIR=<repo>/server/lib    llama.cpp 共享库目录
-#   MU_MODEL_NGL=99             GPU offload 层数（0 = 纯 CPU）
-#   MU_MODEL_THREADS=<性能核数>  CPU 线程数
-#   MU_MODEL_CTX_SIZE=16384     上下文长度（按 n_batch_slots 均分）
-#   MU_MODEL_N_BATCH_SLOTS=4    多序列合批槽位
+# Environment variable overrides:
+#   HOST_PORT=8188              HTTP port
+#   MODEL_ROOT=<repo>/model     model root directory (auto-locates snapshot dir in HF cache layout)
+#   MODEL_DIR=<dir>             directory containing gguf directly (skips auto lookup)
+#   MAIN_GGUF / MMPROJ_GGUF     model filenames (defaults below)
+#   LIBDIR=<repo>/server/lib    llama.cpp shared library directory
+#   LLAMA_VERSION=v1.1.1        llama.cpp version (logs only; install uses LLAMA_UPSTREAM build number)
+#   LLAMA_UPSTREAM=b12977       prebuilt build number for v1.1.1; library mismatch triggers reinstall
+#   MU_MODEL_NGL=99             GPU offload layers (0 = CPU only)
+#   MU_MODEL_THREADS=<perf cores> CPU thread count
+#   MU_MODEL_CTX_SIZE=16384     context length (split evenly by n_batch_slots)
+#   MU_MODEL_N_BATCH_SLOTS=4    multi-sequence batching slots
 #   MU_MODEL_FLASH_ATTN=auto    flash attention: auto|on|off
-#   CONFIG=<path>               传给服务的 YAML 配置（MU_CONFIG）
-#   EXTRA_ARGS="..."            追加给 mineru-api 的参数（按空格拆分）
-#   READY_TIMEOUT=300           等待 /health 就绪的秒数
-#   GO_BIN=/path/to/go          指定 Go 工具链（默认自动找 >= go.mod 要求的版本）
+#   CONFIG=<path>               YAML config passed to the service (MU_CONFIG)
+#   EXTRA_ARGS="..."            extra args appended to mineru-api (split on spaces)
+#   READY_TIMEOUT=300           seconds to wait for /health readiness
+#   GO_BIN=/path/to/go          specify Go toolchain (default auto-finds >= the version required by go.mod)
 #
-# 其余 MU_* 环境变量原样透传给服务（如 MU_LOG_LEVEL=debug）。
+# Other MU_* environment variables are passed through to the service as-is (e.g. MU_LOG_LEVEL=debug).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,46 +57,66 @@ MODEL_DIR="${MODEL_DIR:-}"
 MAIN_GGUF="${MAIN_GGUF:-MinerU2.5-Pro-2605-1.2B.Q8_0.gguf}"
 MMPROJ_GGUF="${MMPROJ_GGUF:-MinerU2.5-Pro-2605-1.2B.mmproj-Q8_0.gguf}"
 READY_TIMEOUT="${READY_TIMEOUT:-300}"
+# llama.cpp version and go.mod's yzma binding must come from the same source: the binding matches the C
+# struct layout field by field, so swapping the library without the binding (or vice versa) makes
+# llama_init_from_model receive misaligned arguments.
+# Install uses build number b12977 directly (not v1.1.1): yzma resolving semantic versions needs to fetch
+# nightly-tag.txt from github.com, and this path often hits TLS timeouts on this machine.
+LLAMA_VERSION="${LLAMA_VERSION:-v1.1.1}"
+LLAMA_UPSTREAM="${LLAMA_UPSTREAM:-b12977}"
+# The yzma binding in go.mod must match the library version pinned here; upgrading only one side misaligns the struct layout.
+YZMA_PIN="${YZMA_PIN:-v1.35.0}"
 
 info()  { echo "==> $*"; }
-warn()  { echo "警告: $*" >&2; }
-die()   { echo "错误: $*" >&2; exit 1; }
+warn()  { echo "WARNING: $*" >&2; }
+die()   { echo "ERROR: $*" >&2; exit 1; }
 
-# ---------------------------------------------------------------- 平台 / 工具链
+# ---------------------------------------------------------------- platform / toolchain
 
 require_darwin() {
-  [ "$(uname -s)" = "Darwin" ] || die "deployMac.sh 仅支持 macOS；Linux 请用 deploy.sh"
+  [ "$(uname -s)" = "Darwin" ] || die "deployMac.sh only supports macOS; on Linux use deploy.sh"
 }
 
 detect_target() {
-  # 注意：终端可能运行在 Rosetta 下（uname -m 仍报 x86_64），
-  # 用 hw.optional.arm64 判断真实硬件，保证 Apple Silicon 拿到 Metal。
+  # Note: the terminal may run under Rosetta (uname -m still reports x86_64);
+  # use hw.optional.arm64 to detect the real hardware so Apple Silicon gets Metal.
   if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
     TARGET_ARCH="arm64"
-    # yzma 只提供 macOS arm64 的 Metal 预编译库
+    # yzma only provides prebuilt Metal libraries for macOS arm64
     PROCESSOR="metal"
     [ "$(uname -m)" = "arm64" ] || \
-      warn "检测到 Apple Silicon（当前 shell 在 Rosetta 下），将构建 arm64 原生进程"
+      warn "Detected Apple Silicon (current shell is under Rosetta); will build a native arm64 process"
   elif [ "$(uname -m)" = "x86_64" ]; then
     TARGET_ARCH="amd64"
     PROCESSOR="cpu"
-    warn "Intel Mac 没有 Metal 预编译库，回退到 CPU 运行"
+    warn "Intel Mac has no prebuilt Metal library; falling back to CPU"
   else
-    die "不支持的 CPU 架构: $(uname -m)"
+    die "Unsupported CPU architecture: $(uname -m)"
   fi
   GPU_LABEL="CPU"
   [ "$PROCESSOR" = "metal" ] && GPU_LABEL="Metal"
-  # 所有 go build / go run 都按目标架构交叉编译：既保证服务是 arm64 原生进程，
-  # 也保证 yzma CLI 用 runtime.GOARCH=arm64 去选 Metal 预编译包。
+  # All go build / go run cross-compile to the target architecture: this keeps the service a native arm64 process
+  # and makes the yzma CLI use runtime.GOARCH=arm64 to select the Metal prebuilt package.
   GO_TARGET_ENV="GOOS=darwin GOARCH=$TARGET_ARCH CGO_ENABLED=0"
 }
 
-# go.mod 里声明的版本 / yzma 版本，避免脚本和模块各写一份
+# Version declared in go.mod / yzma version, to avoid defining them in both the script and the module
 go_mod_value() {
   awk -v key="$1" '$1 == key { print $2; exit }' "$SERVER_DIR/go.mod"
 }
 yzma_version() {
   awk '$1 == "github.com/hybridgroup/yzma" && $2 ~ /^v/ { print $2; exit }' "$SERVER_DIR/go.mod"
+}
+
+# Binding and library must come from the same source: upgrading only go.mod's yzma without changing
+# LLAMA_UPSTREAM makes the new binding read the old library's struct layout (no error, just misaligned
+# argument values). Change both together when upgrading.
+check_pins() {
+  local v
+  v="$(yzma_version)"
+  [ -n "$v" ] || die "Cannot find github.com/hybridgroup/yzma dependency in go.mod"
+  [ "$v" = "$YZMA_PIN" ] || \
+    die "go.mod's yzma is $v, but the script pins llama.cpp $LLAMA_VERSION ($LLAMA_UPSTREAM) on $YZMA_PIN. Update YZMA_PIN / LLAMA_UPSTREAM together when upgrading the binding."
 }
 
 version_ge() { # $1 >= $2 ?
@@ -109,15 +131,15 @@ version_ge() { # $1 >= $2 ?
   }'
 }
 
-go_bin_version() { # $1 = go 可执行文件
+go_bin_version() { # $1 = go executable
   "$1" version 2>/dev/null | sed -nE 's/^go version go([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p'
 }
 
-# 选择能编译本项目的 Go：优先系统 go（>= go.mod 要求），否则用 module cache
-# 里已下载的 go1.26 toolchain。macOS 上 Homebrew/官方安装的 Go 如果是 x86_64
-# （Rosetta），交叉编译 GOARCH=arm64 的纯 Go 程序完全没问题。
+# Select a Go that can build this project: prefer system go (>= go.mod requirement), otherwise use the
+# go1.26 toolchain already downloaded in the module cache. On macOS, a Homebrew/official Go that is x86_64
+# (Rosetta) can still cross-compile a pure Go program with GOARCH=arm64 just fine.
 find_go() {
-  [ -n "${GO_BIN:-}" ] && { [ -x "$GO_BIN" ] || die "GO_BIN=$GO_BIN 不可执行"; return 0; }
+  [ -n "${GO_BIN:-}" ] && { [ -x "$GO_BIN" ] || die "GO_BIN=$GO_BIN is not executable"; return 0; }
   local req host_os host_arch modcache cand best best_ver ver
   req="$(go_mod_value go)"; req="${req:-1.26.0}"
   host_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -135,7 +157,7 @@ find_go() {
     cand=""
   fi
 
-  # 回退：module cache 中已下载的 toolchain（GOTOOLCHAIN=auto 切换时缓存的）
+  # Fallback: toolchain already downloaded in the module cache (cached when GOTOOLCHAIN=auto switches)
   modcache="$(GOTOOLCHAIN=local "${cand:-go}" env GOMODCACHE 2>/dev/null || true)"
   [ -n "$modcache" ] || modcache="$HOME/go/pkg/mod"
   best=""; best_ver=""
@@ -150,15 +172,15 @@ find_go() {
   done
   if [ -n "$best" ]; then
     GO_BIN="$best"
-    info "使用缓存的 Go $best_ver: $GO_BIN" >&2
+    info "Using cached Go $best_ver: $GO_BIN" >&2
     return 0
   fi
-  die "找不到 >= $req 的 Go。请安装 Go $req+，或用 GO_BIN=/path/to/go 指定"
+  die "Cannot find Go >= $req. Install Go $req+, or specify GO_BIN=/path/to/go"
 }
 
-# 模块代理：默认代理不可达时自动切到国内镜像 / direct。
-# 环境里常见的 GOPROXY=https://proxy.golang.org,direct 在部分网络下完全不通，
-# 因此对候选项做一次 HEAD 探测，而不是盲目信任。
+# Module proxy: automatically switch to a domestic mirror / direct when the default proxy is unreachable.
+# The commonly configured GOPROXY=https://proxy.golang.org,direct does not work at all on some networks,
+# so probe candidates with a HEAD request instead of trusting them blindly.
 GO_PROXY_ARGS=""
 probe_goproxy() {
   case "$1" in
@@ -175,7 +197,7 @@ pick_goproxy() {
     entry="$(printf '%s' "$entry" | tr -d '[:space:]')"
     [ -n "$entry" ] || continue
     if probe_goproxy "$entry"; then
-      info "使用 Go 模块代理: $entry" >&2
+      info "Using Go module proxy: $entry" >&2
       GO_PROXY_ARGS="GOPROXY=$entry,direct"
       return 0
     fi
@@ -183,18 +205,18 @@ pick_goproxy() {
 $(printf '%s' "${GOPROXY:-}" | tr ',' '\n')
 https://goproxy.cn
 EOF
-  warn "Go 模块代理不可达，回退 GOPROXY=direct（可能较慢）"
+  warn "Go module proxy unreachable; falling back to GOPROXY=direct (may be slow)"
   GO_PROXY_ARGS="GOPROXY=direct GOSUMDB=off"
 }
 
-run_go_net() { # 需要访问模块网络的 go 命令
+run_go_net() { # go commands that need module network access
   pick_goproxy
-  # shellcheck disable=SC2086  # GO_TARGET_ENV / GO_PROXY_ARGS 是按空格的简单 KEY=VALUE 列表
+  # shellcheck disable=SC2086  # GO_TARGET_ENV / GO_PROXY_ARGS are space-separated simple KEY=VALUE lists
   if ( cd "$SERVER_DIR" && env GOTOOLCHAIN=local $GO_TARGET_ENV $GO_PROXY_ARGS "$GO_BIN" "$@" ); then
     return 0
   fi
   if [ "$GO_PROXY_ARGS" != "GOPROXY=direct GOSUMDB=off" ]; then
-    warn "从 $GO_PROXY_ARGS 下载失败，改用 GOPROXY=direct 重试 ..."
+    warn "Download from $GO_PROXY_ARGS failed; retrying with GOPROXY=direct ..."
     GO_PROXY_ARGS="GOPROXY=direct GOSUMDB=off"
     ( cd "$SERVER_DIR" && env GOTOOLCHAIN=local $GO_TARGET_ENV $GO_PROXY_ARGS "$GO_BIN" "$@" )
   else
@@ -202,9 +224,9 @@ run_go_net() { # 需要访问模块网络的 go 命令
   fi
 }
 
-# ---------------------------------------------------------------- 模型
+# ---------------------------------------------------------------- model
 
-# 查找模型；成功时设置 MODEL_PATH / MMPROJ_PATH，失败返回 1（不退出）
+# Locate the model; sets MODEL_PATH / MMPROJ_PATH on success, returns 1 on failure (does not exit)
 find_model() {
   local dir="$MODEL_DIR" hit
   if [ -z "$dir" ]; then
@@ -224,41 +246,47 @@ find_model() {
 
 resolve_model() {
   find_model && return 0
-  die "在 ${MODEL_DIR:-$MODEL_ROOT} 下找不到 $MAIN_GGUF / $MMPROJ_GGUF，请用 MODEL_DIR=<目录> 指定"
+  die "Cannot find $MAIN_GGUF / $MMPROJ_GGUF under ${MODEL_DIR:-$MODEL_ROOT}; specify with MODEL_DIR=<dir>"
 }
 
-# ---------------------------------------------------------------- 构建
+# ---------------------------------------------------------------- build
 
 libs_ok() {
-  local f="$LIBDIR/libllama.dylib" archs
+  local f="$LIBDIR/libllama.dylib" archs want
   [ -f "$f" ] || return 1
   [ -f "$LIBDIR/libmtmd.dylib" ] || return 1
   [ -f "$LIBDIR/libggml.dylib" ] || return 1
   if [ "$PROCESSOR" = "metal" ] && [ ! -f "$LIBDIR/libggml-metal.dylib" ]; then
     return 1
   fi
-  # 防止复用 Rosetta/Intel 的旧库
+  # Prevent reusing old Rosetta/Intel libraries. lipo reports Intel as x86_64, while Go's GOARCH calls it amd64
   if command -v lipo >/dev/null 2>&1; then
+    want="$TARGET_ARCH"
+    [ "$want" = "amd64" ] && want="x86_64"
     archs="$(lipo -archs "$f" 2>/dev/null || true)"
     case " $archs " in
-      *" $TARGET_ARCH "*) ;;
+      *" $want "*) ;;
       *) return 1 ;;
     esac
   fi
+  # The library must come from the same source as go.mod's yzma binding: the 1.1.1 ABI only accepts b12977.
+  # Installing by build number records only tag (no upstream_tag); accept both.
+  grep -qE "\"(upstream_tag|tag)\": \"$LLAMA_UPSTREAM\"" "$LIBDIR/yzma-install.json" 2>/dev/null || return 1
   return 0
 }
 
 install_libs() {
   find_go
+  check_pins
   local ver
-  ver="$(yzma_version)"; ver="${ver:-v1.30.0}"
+  ver="$(yzma_version)"; ver="${ver:-v1.35.0}"
   mkdir -p "$LIBDIR"
-  info "下载 llama.cpp 预编译共享库 ($PROCESSOR, darwin/$TARGET_ARCH, yzma $ver) -> $LIBDIR"
+  info "Downloading llama.cpp prebuilt shared libraries ($PROCESSOR, darwin/$TARGET_ARCH, yzma $ver, llama.cpp $LLAMA_VERSION / $LLAMA_UPSTREAM) -> $LIBDIR"
   local -a args=(
     run "github.com/hybridgroup/yzma@${ver}" install
-    --lib "$LIBDIR" --processor "$PROCESSOR" --os darwin
+    --lib "$LIBDIR" --processor "$PROCESSOR" --os darwin --version "$LLAMA_UPSTREAM"
   )
-  # 目录里已有旧版本（比如误装的 x86_64 CPU 库）时，yzma 默认会直接跳过安装
+  # If the directory already has an old version (e.g. an accidentally installed x86_64 CPU library), yzma skips installation by default
   if [ -n "$(ls -A "$LIBDIR" 2>/dev/null || true)" ]; then
     args+=(--upgrade)
   fi
@@ -270,43 +298,46 @@ ensure_libs() {
     return 0
   fi
   if [ -d "$LIBDIR" ] && [ -n "$(ls -A "$LIBDIR" 2>/dev/null)" ]; then
-    warn "$LIBDIR 里的库缺失或架构不符（期望 $TARGET_ARCH），重新下载"
+    warn "Libraries in $LIBDIR are missing, architecturally incompatible, or not version $LLAMA_UPSTREAM; re-downloading"
   fi
   install_libs
-  libs_ok || die "共享库安装后校验失败: $LIBDIR"
+  libs_ok || die "Shared library verification failed after install: $LIBDIR"
 }
 
 build_binaries() {
   find_go
-  info "构建 Go 二进制 (GOOS=darwin GOARCH=$TARGET_ARCH, -tags llamacpp)"
+  check_pins
+  info "Building Go binaries (GOOS=darwin GOARCH=$TARGET_ARCH, -tags llamacpp)"
   mkdir -p "$BIN_DIR"
   # shellcheck disable=SC2016
   run_go_net build -tags llamacpp -trimpath \
     -o "$BIN" ./cmd/mineru-api
   run_go_net build -tags llamacpp -trimpath \
     -o "$PARSE_CLI" ./cmd/parse-cli
-  [ -x "$BIN" ] || die "构建失败: $BIN 不存在"
+  [ -x "$BIN" ] || die "Build failed: $BIN does not exist"
 }
 
 ensure_binary() {
-  local newer
+  local newer want
   if [ -x "$BIN" ] && [ -x "$PARSE_CLI" ]; then
-    # 架构不符（例如之前误构建成 Rosetta 的 x86_64）或源码有更新都要重建
+    # Rebuild if the architecture mismatches (e.g. previously built as Rosetta x86_64) or sources are newer
     if command -v lipo >/dev/null 2>&1; then
+      want="$TARGET_ARCH"
+      [ "$want" = "amd64" ] && want="x86_64"
       case " $(lipo -archs "$BIN" 2>/dev/null) " in
-        *" $TARGET_ARCH "*) ;;
+        *" $want "*) ;;
         *) build_binaries; return 0 ;;
       esac
     fi
     newer="$(find "$SERVER_DIR" \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) \
       -newer "$BIN" -print -quit 2>/dev/null || true)"
     [ -z "$newer" ] && return 0
-    info "检测到源码变更，重新构建" >&2
+    info "Source changes detected; rebuilding" >&2
   fi
   build_binaries
 }
 
-# ---------------------------------------------------------------- 进程管理
+# ---------------------------------------------------------------- process management
 
 running_pid() {
   local pid cmd
@@ -317,7 +348,7 @@ running_pid() {
   cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
   case "$cmd" in
     *"$BIN"*) printf '%s\n' "$pid" ;;
-    *) return 1 ;; # PID 被系统复用
+    *) return 1 ;; # PID reused by the system
   esac
 }
 
@@ -334,7 +365,7 @@ wait_ready() {
   local pid="$1" i
   for ((i = 1; i <= READY_TIMEOUT; i++)); do
     if ! kill -0 "$pid" 2>/dev/null; then
-      echo "服务进程已退出，最近日志:" >&2
+      echo "Service process has exited; recent log:" >&2
       tail -n 80 "$LOG_FILE" >&2 || true
       return 1
     fi
@@ -342,16 +373,16 @@ wait_ready() {
       return 0
     fi
     if [ $((i % 15)) -eq 0 ]; then
-      info "等待模型加载完成... ${i}s"
+      info "Waiting for model to finish loading... ${i}s"
     fi
     sleep 1
   done
-  echo "服务未在 ${READY_TIMEOUT}s 内就绪，最近日志:" >&2
+  echo "Service was not ready within ${READY_TIMEOUT}s; recent log:" >&2
   tail -n 80 "$LOG_FILE" >&2 || true
   return 1
 }
 
-service_env() { # 输出服务运行所需的环境变量（每行 KEY=VALUE）
+service_env() { # output environment variables needed to run the service (one KEY=VALUE per line)
   local threads ngl
   threads="${MU_MODEL_THREADS:-$(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
   if [ -n "${MU_MODEL_NGL:-}" ]; then
@@ -377,7 +408,7 @@ service_env() { # 输出服务运行所需的环境变量（每行 KEY=VALUE）
 prepare() {
   require_darwin
   detect_target
-  command -v curl >/dev/null 2>&1 || die "未找到 curl"
+  command -v curl >/dev/null 2>&1 || die "curl not found"
   ensure_libs
   ensure_binary
   resolve_model
@@ -387,37 +418,37 @@ start() {
   prepare
 
   if pid="$(running_pid)"; then
-    info "服务已在运行 (PID $pid): http://127.0.0.1:$PORT"
+    info "Service is already running (PID $pid): http://127.0.0.1:$PORT"
     return 0
   fi
   if port_in_use; then
-    die "端口 $PORT 已被占用（可换 HOST_PORT=8081）"
+    die "Port $PORT is already in use (try HOST_PORT=8081)"
   fi
 
   mkdir -p "$STATE_DIR"
   {
     echo
-    echo "===== $(date '+%Y-%m-%d %H:%M:%S') 启动 (${GPU_LABEL}, arch=${TARGET_ARCH}) ====="
+    echo "===== $(date '+%Y-%m-%d %H:%M:%S') start (${GPU_LABEL}, arch=${TARGET_ARCH}) ====="
   } >>"$LOG_FILE"
 
-  # bash 3.2 兼容：先把 env 行读进数组
+  # bash 3.2 compatibility: read the env lines into an array first
   local -a envs=()
   local line
   while IFS= read -r line; do envs+=("$line"); done < <(service_env)
   local -a extra=()
-  # shellcheck disable=SC2206  # EXTRA_ARGS 需要按空格拆分
+  # shellcheck disable=SC2206  # EXTRA_ARGS needs to be split on spaces
   [ -n "${EXTRA_ARGS:-}" ] && extra=(${EXTRA_ARGS})
 
   local -a cmd=(env "${envs[@]}" "$BIN")
   if [ "${#extra[@]}" -gt 0 ]; then cmd+=("${extra[@]}"); fi
 
-  info "模型: $MODEL_PATH"
+  info "Model: $MODEL_PATH"
   info "mmproj: $MMPROJ_PATH"
   info "GPU: $GPU_LABEL (ngl=$(printf '%s\n' "${envs[@]}" | sed -n 's/^MU_MODEL_NGL=//p'))"
-  info "日志: $LOG_FILE"
+  info "Log: $LOG_FILE"
 
-  # Supervisor：子进程崩溃/OOM 后自动重启，保留 env 与信号转发。
-  # stop 发送 TERM 给 supervisor，cleanup 先 TERM 再兜底 KILL 子进程。
+  # Supervisor: auto-restarts the child after a crash/OOM, preserving env and signal forwarding.
+  # stop sends TERM to the supervisor; cleanup sends TERM first, then KILLs the child as a fallback.
   nohup bash -c '
     log="$1"; shift
     child=""
@@ -453,11 +484,11 @@ start() {
   local pid=$!
   echo "$pid" >"$PID_FILE"
 
-  info "等待服务就绪 (http://127.0.0.1:$PORT/health) ..."
+  info "Waiting for service readiness (http://127.0.0.1:$PORT/health) ..."
   if wait_ready "$pid"; then
-    info "服务已启动: http://127.0.0.1:$PORT"
-    echo "   健康检查: curl -i http://127.0.0.1:$PORT/health   # 期望 200"
-    echo "   查看日志: ./deployMac.sh logs"
+    info "Service started: http://127.0.0.1:$PORT"
+    echo "   Health check: curl -i http://127.0.0.1:$PORT/health   # expect 200"
+    echo "   View logs: ./deployMac.sh logs"
   else
     stop
     exit 1
@@ -472,7 +503,7 @@ run_fg() {
   local -a extra=()
   # shellcheck disable=SC2206
   [ -n "${EXTRA_ARGS:-}" ] && extra=(${EXTRA_ARGS})
-  info "前台运行（Ctrl-C 停止）: http://127.0.0.1:$PORT   GPU: $GPU_LABEL"
+  info "Running in foreground (Ctrl-C to stop): http://127.0.0.1:$PORT   GPU: $GPU_LABEL"
   exec env "${envs[@]}" "$BIN" ${extra[@]+"${extra[@]}"}
 }
 
@@ -480,106 +511,110 @@ stop() {
   local pid i
   if ! pid="$(running_pid)"; then
     rm -f "$PID_FILE"
-    info "服务未在运行"
+    info "Service is not running"
     return 0
   fi
-  info "停止服务 (PID $pid) ..."
+  info "Stopping service (PID $pid) ..."
   kill -TERM "$pid" 2>/dev/null || true
   for ((i = 1; i <= 60; i++)); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 1
   done
   if kill -0 "$pid" 2>/dev/null; then
-    warn "优雅退出超时，强制结束"
+    warn "Graceful shutdown timed out; forcing termination"
     kill -KILL "$pid" 2>/dev/null || true
   fi
   rm -f "$PID_FILE"
-  info "已停止"
+  info "Stopped"
 }
 
 status() {
   local pid code
   if pid="$(running_pid)"; then
-    echo "进程:     运行中 (PID $pid)"
+    echo "Process: running (PID $pid)"
   else
-    echo "进程:     未运行"
+    echo "Process: not running"
   fi
-  echo "地址:     http://127.0.0.1:$PORT"
-  echo "日志:     $LOG_FILE"
-  echo "构建:     $BIN"
-  echo "共享库:   $LIBDIR"
+  echo "Address:  http://127.0.0.1:$PORT"
+  echo "Log:      $LOG_FILE"
+  echo "Build:    $BIN"
+  echo "Shared lib: $LIBDIR"
   if command -v curl >/dev/null 2>&1; then
     code="$(health_code)"
-    echo "/health:  ${code:-无响应}"
+    echo "/health:  ${code:-no response}"
   fi
 }
 
 logs() {
-  [ -f "$LOG_FILE" ] || die "日志文件不存在: $LOG_FILE"
+  [ -f "$LOG_FILE" ] || die "Log file does not exist: $LOG_FILE"
   tail -n 200 -f "$LOG_FILE"
 }
 
 doctor() {
   require_darwin
   detect_target
-  echo "== 系统"
+  echo "== System"
   echo "   macOS:  $(sw_vers -productVersion 2>/dev/null || echo '?') ($(uname -m))"
   echo "   CPU:    $(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo '?')"
-  echo "   性能核: $(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || echo '?')  总核: $(sysctl -n hw.ncpu 2>/dev/null || echo '?')"
-  echo "   内存:   $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 )) GB"
+  echo "   Performance cores: $(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || echo '?')  Total cores: $(sysctl -n hw.ncpu 2>/dev/null || echo '?')"
+  echo "   Memory: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 )) GB"
 
   echo "== GPU"
   if [ "$PROCESSOR" = "metal" ]; then
     system_profiler SPDisplaysDataType 2>/dev/null \
       | sed -n -E 's/^[[:space:]]+(Chipset Model|Total Number of Cores|Metal[^:]*):[[:space:]]*(.*)$/   \1: \2/p' \
       | head -6 || true
-    echo "   目标: Metal, arm64 原生, ngl=${MU_MODEL_NGL:-99}"
+    echo "   Target: Metal, native arm64, ngl=${MU_MODEL_NGL:-99}"
   else
-    echo "   目标: CPU（Intel Mac 无 Metal 预编译库）"
+    echo "   Target: CPU (Intel Mac has no prebuilt Metal library)"
   fi
 
-  echo "== 工具链"
+  echo "== Toolchain"
   find_go
   echo "   Go:     $(GOTOOLCHAIN=local go_bin_version "$GO_BIN") ($GO_BIN)"
-  echo "   要求:   $(go_mod_value go)"
+  echo "   Required: $(go_mod_value go)"
 
-  echo "== 共享库 ($LIBDIR)"
+  echo "== Shared libraries ($LIBDIR)"
   if [ -d "$LIBDIR" ]; then
-    local f archs
+    local f archs installed
+    installed="$(sed -n 's/.*"upstream_tag": *"\(b[0-9]*\)".*/\1/p' "$LIBDIR/yzma-install.json" 2>/dev/null)"
+    [ -n "$installed" ] || installed="$(sed -n 's/.*"tag": *"\(b[0-9]*\)".*/\1/p' "$LIBDIR/yzma-install.json" 2>/dev/null)"
     for f in "$LIBDIR"/libllama.dylib "$LIBDIR"/libggml.dylib "$LIBDIR"/libggml-metal.dylib "$LIBDIR"/libmtmd.dylib; do
-      [ -f "$f" ] || { echo "   缺失: $(basename "$f")"; continue; }
+      [ -f "$f" ] || { echo "   Missing: $(basename "$f")"; continue; }
       archs="$(lipo -archs "$f" 2>/dev/null || echo '?')"
       echo "   $(basename "$f")  [$archs]"
     done
-    libs_ok && echo "   状态: OK" || echo "   状态: 需要重新下载（./deployMac.sh build）"
+    echo "   Expected: llama.cpp $LLAMA_VERSION ($LLAMA_UPSTREAM)"
+    echo "   Installed: ${installed:-?}"
+    libs_ok && echo "   Status: OK" || echo "   Status: needs re-download (./deployMac.sh build)"
   else
-    echo "   目录不存在（./deployMac.sh build 会下载）"
+    echo "   Directory does not exist (./deployMac.sh build will download)"
   fi
 
-  echo "== 二进制"
+  echo "== Binaries"
   if [ -x "$BIN" ]; then
     echo "   $BIN [$(lipo -archs "$BIN" 2>/dev/null || echo '?')]"
   else
-    echo "   未构建"
+    echo "   Not built"
   fi
 
-  echo "== 模型"
+  echo "== Model"
   if find_model 2>/dev/null; then
     echo "   $MODEL_PATH"
     echo "   $MMPROJ_PATH"
     du -h "$MODEL_PATH" "$MMPROJ_PATH" 2>/dev/null | sed 's/^/   /' || true
   else
-    echo "   未找到（MODEL_ROOT=$MODEL_ROOT）"
+    echo "   Not found (MODEL_ROOT=$MODEL_ROOT)"
   fi
 
-  echo "== 服务"
+  echo "== Service"
   status
 }
 
 clean() {
   stop
   rm -rf "$BIN_DIR" "$LIBDIR" "$STATE_DIR"
-  info "已删除 $BIN_DIR、$LIBDIR、$STATE_DIR"
+  info "Removed $BIN_DIR, $LIBDIR, $STATE_DIR"
 }
 
 case "${1:-up}" in
@@ -589,11 +624,11 @@ case "${1:-up}" in
   restart)    stop; start ;;
   logs)       logs ;;
   status|ps)  status ;;
-  build)      require_darwin; detect_target; ensure_libs; build_binaries; info "构建完成" ;;
+  build)      require_darwin; detect_target; ensure_libs; build_binaries; info "Build complete" ;;
   doctor)     doctor ;;
   clean)      clean ;;
   -h|--help|help)
     awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
     ;;
-  *) die "未知命令: $1（可用: up|fg|down|restart|logs|status|build|doctor|clean）" ;;
+  *) die "Unknown command: $1 (available: up|fg|down|restart|logs|status|build|doctor|clean)" ;;
 esac

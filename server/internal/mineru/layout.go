@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// layoutBoxRe 对应 mineru-vl-utils 的 _layout_re：
+// layoutBoxRe corresponds to mineru-vl-utils' _layout_re:
 // <|box_start|>x1 y1 x2 y2<|box_end|><|ref_start|>type<|ref_end|>
-// 后续可选的旋转记号与尾部说明由调用方按匹配区间切出。
+// The optional rotation token and trailing description that follow are sliced out by the caller from the match range.
 var layoutBoxRe = regexp.MustCompile(
 	`<\|box_start\|>\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*<\|box_end\|>` +
 		`\s*<\|ref_start\|>(\w+?)\s*<\|ref_end\|>`)
@@ -25,8 +25,8 @@ var angleTokens = []struct {
 	{"<|rotate_left|>", 270},
 }
 
-// ParseLayout 解析布局检测的记号流为版面块，并执行 MinerU 的两步清理：
-// 同类型同角度 IoU 去重、剔除被表格完全覆盖的 text/equation 块。
+// ParseLayout parses the layout detection token stream into layout blocks and performs MinerU's two-step cleanup:
+// same-type same-angle IoU dedup, and removal of text/equation blocks fully covered by a table.
 func ParseLayout(output string, opts Options) ([]Block, []string) {
 	opts = opts.withDefaults()
 	locs := layoutBoxRe.FindAllStringSubmatchIndex(output, -1)
@@ -60,7 +60,7 @@ func ParseLayout(output string, opts Options) ([]Block, []string) {
 			typ = TypeImage
 		}
 		if typ == "inline_formula" {
-			// 行内公式不单独成块（与上游一致）。
+			// Inline formulas do not become standalone blocks (consistent with upstream).
 			continue
 		}
 		if !ValidType(typ) {
@@ -68,8 +68,8 @@ func ParseLayout(output string, opts Options) ([]Block, []string) {
 			continue
 		}
 
-		// 尾部 = 本块 ref_end 之后、下一个 box_start 之前的内容，
-		// 其中包含可选的旋转记号与 merge_prev 标识。
+		// Tail = content after this block's ref_end and before the next box_start,
+		// containing the optional rotation token and merge_prev marker.
 		tailEnd := len(output)
 		if i+1 < len(locs) {
 			tailEnd = locs[i+1][0]
@@ -100,7 +100,7 @@ func atoiGroup(s string, loc []int, group int) (int, bool) {
 	return n, true
 }
 
-// convertBBox 校验 0..1000 坐标、纠正反向框、拒绝零面积，返回 0..1 归一化坐标。
+// convertBBox validates 0..1000 coords, fixes reversed boxes, rejects zero area, and returns 0..1 normalized coords.
 func convertBBox(x1, y1, x2, y2 int) ([4]float64, bool) {
 	for _, c := range []int{x1, y1, x2, y2} {
 		if c < 0 || c > 1000 {
@@ -131,7 +131,7 @@ func parseAngle(tail string) (int, bool) {
 	return 0, false
 }
 
-// deduplicate 按 (类型, 角度) 分组做 IoU 抑制，保留首次出现者与原始顺序。
+// deduplicate suppresses IoU within (type, angle) groups, keeping the first occurrence and original order.
 func deduplicate(blocks []Block, iouThreshold float64) []Block {
 	type key struct {
 		typ   string
@@ -139,7 +139,7 @@ func deduplicate(blocks []Block, iouThreshold float64) []Block {
 		set   bool
 	}
 	kept := make([]Block, 0, len(blocks))
-	groups := make(map[key][]int) // 已保留块在 kept 中的下标
+	groups := make(map[key][]int) // indices of kept blocks within kept
 	for _, b := range blocks {
 		k := key{b.Type, b.Angle, b.AngleSet}
 		drop := false
@@ -158,8 +158,8 @@ func deduplicate(blocks []Block, iouThreshold float64) []Block {
 	return kept
 }
 
-// filterTableInternal 剔除被 table 框覆盖比例 >= threshold 的
-// text/equation/equation_block 块（表格内部文字由表格识别统一处理）。
+// filterTableInternal removes text/equation/equation_block blocks whose coverage by a table box is >= threshold
+// (text inside tables is handled by table recognition).
 func filterTableInternal(blocks []Block, threshold float64) []Block {
 	covered := coveredIndices(blocks,
 		map[string]struct{}{TypeText: {}, TypeEquation: {}, TypeEquationBlock: {}},
@@ -177,8 +177,8 @@ func filterTableInternal(blocks []Block, threshold float64) []Block {
 	return out
 }
 
-// coveredIndices 返回 candidate 块中被任一 container 块覆盖比例
-// >= threshold 的下标集合。
+// coveredIndices returns the set of candidate block indices whose coverage by any container block
+// is >= threshold.
 func coveredIndices(blocks []Block, candidates, containers map[string]struct{}, threshold float64) map[int]struct{} {
 	var containerIdx []int
 	for i, b := range blocks {
@@ -207,7 +207,7 @@ func coveredIndices(blocks []Block, candidates, containers map[string]struct{}, 
 	return covered
 }
 
-// bboxCoverRatio 返回 inner 面积中被 outer 覆盖的比例。
+// bboxCoverRatio returns the fraction of inner's area covered by outer.
 func bboxCoverRatio(inner, outer [4]float64) float64 {
 	innerArea := maxF(0, inner[2]-inner[0]) * maxF(0, inner[3]-inner[1])
 	if innerArea == 0 {

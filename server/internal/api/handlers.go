@@ -20,7 +20,7 @@ import (
 	"mineru/server/internal/mineru"
 )
 
-// maxJSONBody 限制 JSON 请求体（最多 100 个 1MiB inline 源 + 结构开销）。
+// maxJSONBody limits the JSON request body (at most 100 1MiB inline sources + structural overhead).
 const maxJSONBody = 256 << 20
 
 const defaultTier = "standard"
@@ -558,7 +558,7 @@ func (s *Server) submissionFromRaw(r *http.Request, params url.Values) (*submiss
 			"file_too_large", "Invalid raw file size", "")
 	}
 
-	// 哈希命中：不读取请求体，直接复用已有 blob。
+	// Hash hit: do not read the request body; reuse the existing blob directly.
 	if opts.SHA256Sum != nil {
 		if size, ok := s.store.HasBlob(*opts.SHA256Sum); ok {
 			if size != declared {

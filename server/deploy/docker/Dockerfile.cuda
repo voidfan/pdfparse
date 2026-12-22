@@ -1,6 +1,6 @@
-# MinerU2.5 文档解析服务 — CUDA 版镜像
-# 构建（在 server/ 目录）: docker build -f deploy/docker/Dockerfile.cuda -t mineru-api:cuda .
-# 运行: docker run --gpus all -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cuda
+# MinerU2.5 document parsing service — CUDA image
+# Build (from the server/ directory): docker build -f deploy/docker/Dockerfile.cuda -t mineru-api:cuda .
+# Run: docker run --gpus all -p 8080:8080 -v <repo>/model:/models:ro mineru-api:cuda
 
 FROM golang:1.26-bookworm AS builder
 
@@ -9,11 +9,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
-# CUDA 12 预编译共享库（如需 CUDA 13 改 --processor cuda-13）
-ARG YZMA_VERSION=v1.30.0
+# CUDA 12 prebuilt shared libraries (use --processor cuda-13 for CUDA 13)
+# Note: yzma v1.35 bookworm assets are arm64-only; x86 hosts must use --os trixie or build from source
+ARG YZMA_VERSION=v1.35.0
+ARG LLAMA_UPSTREAM=b12977
 ARG CUDA_VARIANT=cuda-12
 RUN go run github.com/hybridgroup/yzma@${YZMA_VERSION} install \
-      --lib /src/lib --processor ${CUDA_VARIANT} --os bookworm
+      --lib /src/lib --processor ${CUDA_VARIANT} --os bookworm --version ${LLAMA_UPSTREAM}
 
 RUN CGO_ENABLED=0 go build -tags llamacpp -o /out/mineru-api ./cmd/mineru-api \
  && CGO_ENABLED=0 go build -tags llamacpp -o /out/parse-cli ./cmd/parse-cli

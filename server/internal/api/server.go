@@ -11,70 +11,70 @@ import (
 	"mineru/server/internal/result"
 )
 
-// Parser 执行一次解析（pipeline.Service 满足）。
+// Parser runs a single parse (satisfied by pipeline.Service).
 type Parser interface {
 	Parse(ctx context.Context, filename string, data []byte, opts pipeline.ParseOptions) (*result.Document, error)
 }
 
-// Options 配置 V1 API 服务。
+// Options configures the V1 API service.
 type Options struct {
-	// Pipeline 执行实际解析（必填）。
+	// Pipeline performs the actual parse (required).
 	Pipeline Parser
-	// Probe 探测推理后端可用性；返回错误时 /health 返回 503。
+	// Probe probes inference backend availability; /health returns 503 when it returns an error.
 	Probe func() error
-	// StoreRoot 是 blob/上传临时目录；空则使用进程临时目录（关闭时删除）。
+	// StoreRoot is the blob/upload temp directory; empty uses the process temp directory (removed on close).
 	StoreRoot string
-	// Retention 是文件/任务保留时长，默认 24h。
+	// Retention is the file/job retention duration, default 24h.
 	Retention time.Duration
-	// MaxFileBytes 是单文件上限，默认 200 MiB。
+	// MaxFileBytes is the per-file limit, default 200 MiB.
 	MaxFileBytes int64
-	// MaxFilesPerJob 是单任务文件数上限，默认 100。
+	// MaxFilesPerJob is the per-job file count limit, default 100.
 	MaxFilesPerJob int
-	// MaxConcurrentJobs 是同时运行的任务数上限，默认 1。
+	// MaxConcurrentJobs is the number of concurrently running jobs, default 1.
 	MaxConcurrentJobs int
-	// MaxQueuedJobs 是排队+运行任务数上限；达到上限后新任务返回 429。
+	// MaxQueuedJobs is the queued+running job count limit; new jobs return 429 once reached.
 	MaxQueuedJobs int
-	// JobTimeout 是单个任务的执行超时（从真正开始运行后计时）；0 使用默认 60m。
+	// JobTimeout is the execution timeout for a single job (timed from when it actually starts running); 0 uses the default 60m.
 	JobTimeout time.Duration
-	// QueueTimeout 是任务在队列中的最大等待时间；0 使用默认 2h。
+	// QueueTimeout is the maximum time a job may wait in the queue; 0 uses the default 2h.
 	QueueTimeout time.Duration
-	// MaxInlineBytes 是 inline 源解码后的上限，默认 1 MiB。
+	// MaxInlineBytes is the limit after decoding an inline source, default 1 MiB.
 	MaxInlineBytes int64
-	// MaxJSONBodyBytes 是 JSON 请求体上限，默认 256 MiB。
+	// MaxJSONBodyBytes is the JSON request body limit, default 256 MiB.
 	MaxJSONBodyBytes int64
-	// MaxPagesPerFile 仅用于 /usage 展示，默认 1000。
+	// MaxPagesPerFile is only used for /usage display, default 1000.
 	MaxPagesPerFile int
-	// DefaultWaitTimeout / MaxWaitTimeout 是同步 /file_parse 的默认与最大等待时长。
+	// DefaultWaitTimeout / MaxWaitTimeout are the default and maximum wait durations for synchronous /file_parse.
 	DefaultWaitTimeout time.Duration
 	MaxWaitTimeout     time.Duration
-	// LegacyWaitTimeout 是旧版 /file_parse 的等待上限；<=0 表示一直等待到完成。
+	// LegacyWaitTimeout is the wait limit for the legacy /file_parse; <=0 means wait until completion.
 	LegacyWaitTimeout time.Duration
-	// MaxFormFieldBytes 是旧版 multipart 单个标量表单字段的上限。
+	// MaxFormFieldBytes is the limit for a single scalar form field in legacy multipart.
 	MaxFormFieldBytes int64
-	// LegacyMaxPageID 是旧版 start_page_id/end_page_id 的上限（0 起）。
+	// LegacyMaxPageID is the upper bound for legacy start_page_id/end_page_id (0-based).
 	LegacyMaxPageID int
-	// LegacyBackend 是旧版响应中的 backend 字段。
+	// LegacyBackend is the backend field in legacy responses.
 	LegacyBackend string
-	// UploadTTL / MaxUploadTTL 是上传会话的默认/最大有效期。
+	// UploadTTL / MaxUploadTTL are the default/max validity duration of upload sessions.
 	UploadTTL    time.Duration
 	MaxUploadTTL time.Duration
-	// URLFetchTimeout 是 url 源下载超时。
+	// URLFetchTimeout is the download timeout for url sources.
 	URLFetchTimeout time.Duration
-	// 文件/任务列表的默认与最大分页大小。
+	// Default and maximum page sizes for file/job listing.
 	FileListDefaultLimit int
 	FileListMaxLimit     int
 	JobListDefaultLimit  int
 	JobListMaxLimit      int
-	// ShutdownTimeout 是优雅停机时等待任务退出的上限。
+	// ShutdownTimeout is the limit for waiting for jobs to exit during graceful shutdown.
 	ShutdownTimeout time.Duration
-	// AllowHTTPSource 允许 http:// 的 url 源（默认只允许 https）。
+	// AllowHTTPSource allows http:// url sources (only https is allowed by default).
 	AllowHTTPSource bool
-	// AllowLocalSource 允许 local 源（默认关闭）。
+	// AllowLocalSource allows local sources (disabled by default).
 	AllowLocalSource bool
 	Logger           *slog.Logger
 }
 
-// Server 实现 MinerU V1 HTTP API。
+// Server implements the MinerU V1 HTTP API.
 type Server struct {
 	opts Options
 	log  *slog.Logger
@@ -159,7 +159,7 @@ func (o *Options) applyDefaults() {
 	}
 }
 
-// New 构造 V1 API handler。
+// New constructs the V1 API handler.
 func New(opts Options) (*Server, error) {
 	if opts.Pipeline == nil {
 		return nil, errors.New("api: Pipeline is required")
@@ -195,8 +195,8 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// routes 同时注册 /v1/... 与去掉版本前缀的路径；旧版同步入口
-// POST /file_parse 使用 MinerU 3.x 的 multipart 参数与响应信封。
+// routes registers both /v1/... and version-prefix-stripped paths; the legacy synchronous entry
+// POST /file_parse uses MinerU 3.x multipart parameters and response envelope.
 func (s *Server) routes() {
 	rt := []struct {
 		method  string
@@ -234,12 +234,12 @@ func (s *Server) routes() {
 		s.mux.HandleFunc(r.method+" "+r.path, r.handler)
 		s.mux.HandleFunc(r.method+" /v1"+r.path, r.handler)
 	}
-	// 新版同步入口保留 /v1 路径；/file_parse 留给 3.x 兼容实现。
+	// The new synchronous entry keeps the /v1 path; /file_parse is left to the 3.x compatibility implementation.
 	s.mux.HandleFunc("POST /v1/file_parse", s.handleFileParse)
 	s.mux.HandleFunc("POST /file_parse", s.handleLegacyFileParse)
 }
 
-// ServeHTTP 带 panic 恢复。
+// ServeHTTP with panic recovery.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -250,7 +250,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// Cleanup 清理过期文件/任务（供后台 janitor 调用）。
+// Cleanup removes expired files/jobs (for the background janitor).
 func (s *Server) Cleanup() int {
 	n := s.store.CollectExpired()
 	s.jobs.mu.Lock()
@@ -261,7 +261,7 @@ func (s *Server) Cleanup() int {
 	return n
 }
 
-// Shutdown 取消所有活动任务并等待退出，随后删除临时存储。
+// Shutdown cancels all active jobs and waits for them to exit, then deletes the temp storage.
 func (s *Server) Shutdown(ctx context.Context) error {
 	timeout := s.opts.ShutdownTimeout
 	if deadline, ok := ctx.Deadline(); ok {

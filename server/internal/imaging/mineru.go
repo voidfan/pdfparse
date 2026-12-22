@@ -1,10 +1,11 @@
-// mineru.go 移植 MinerU 上游（mineru-vl-utils MinerUClient）的图像预处理：
+// mineru.go ports MinerU upstream (mineru-vl-utils MinerUClient) image preprocessing:
 //
-//   - 布局检测输入：直接 resize 到 layout_image_size（默认 1036×1036，
-//     不保持宽高比，双三次插值）
-//   - 区域识别输入：按归一化 bbox 裁剪原图 → 按版面角度旋转 →
-//     resize_by_need（长宽比 > max_image_edge_ratio 时白边居中补成方形比例；
-//     短边 < min_image_edge 时按比例放大）
+//   - Layout detection input: resize directly to layout_image_size (default 1036×1036,
+//     ignoring aspect ratio, bicubic interpolation)
+//   - Region recognition input: crop the original image by normalized bbox → rotate by
+//     the layout angle → resize_by_need (when the aspect ratio > max_image_edge_ratio,
+//     pad with centered white margins to a square ratio; when the short edge <
+//     min_image_edge, scale up proportionally)
 package imaging
 
 import (
@@ -15,16 +16,16 @@ import (
 )
 
 const (
-	// DefaultLayoutImageSize 是 MinerU 布局检测的输入边长（正方形）。
+	// DefaultLayoutImageSize is the input edge length (square) for MinerU layout detection.
 	DefaultLayoutImageSize = 1036
-	// DefaultMinImageEdge 是区域裁剪图短边的下限；小于该值时按比例放大。
+	// DefaultMinImageEdge is the lower bound on the short edge of a region crop; below it the image is scaled up proportionally.
 	DefaultMinImageEdge = 28
-	// DefaultMaxImageEdgeRatio 是区域裁剪图允许的最大长短边比。
+	// DefaultMaxImageEdgeRatio is the maximum allowed long-to-short edge ratio of a region crop.
 	DefaultMaxImageEdgeRatio = 50
 )
 
-// LayoutImage 把整页图直接缩放到 size×size（对应 PIL
-// image.resize((1036, 1036), BICUBIC)，忽略原始宽高比）。
+// LayoutImage resizes the whole page image directly to size×size (equivalent to PIL
+// image.resize((1036, 1036), BICUBIC), ignoring the original aspect ratio).
 func LayoutImage(img image.Image, size int) image.Image {
 	if size <= 0 {
 		size = DefaultLayoutImageSize
@@ -36,9 +37,9 @@ func LayoutImage(img image.Image, size int) image.Image {
 	return resize(img, size, size)
 }
 
-// CropBlock 按归一化 bbox [x1,y1,x2,y2]（0..1）从原图裁剪区域，
-// 依次执行 MinerU 的角度旋转与 resize_by_need。bbox 越界会被裁剪到图像内；
-// 裁剪结果为空时返回 nil。
+// CropBlock crops a region from the original image by normalized bbox [x1,y1,x2,y2]
+// (0..1), then applies MinerU's angle rotation and resize_by_need in order. An
+// out-of-bounds bbox is clipped to the image; returns nil when the crop is empty.
 func CropBlock(img image.Image, bbox [4]float64, angle, minEdge int, maxRatio float64) image.Image {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -52,8 +53,8 @@ func CropBlock(img image.Image, bbox [4]float64, angle, minEdge int, maxRatio fl
 		maxRatio = DefaultMaxImageEdgeRatio
 	}
 
-	// PIL: image.crop((x1*width, y1*height, x2*width, y2*height))，
-	// 浮点坐标按截断取整。
+	// PIL: image.crop((x1*width, y1*height, x2*width, y2*height)),
+	// with floating-point coordinates truncated to integers.
 	x1, y1, x2, y2 := cropRect(bbox, w, h)
 	if x2-x1 < 1 || y2-y1 < 1 {
 		return nil
@@ -65,8 +66,8 @@ func CropBlock(img image.Image, bbox [4]float64, angle, minEdge int, maxRatio fl
 	return ResizeByNeed(rotateByAngle(crop, angle), minEdge, maxRatio)
 }
 
-// CropImage 按归一化 bbox [x1,y1,x2,y2]（0..1）裁剪并做角度旋转，
-// 不做 resize/补边，用于导出图片素材（保持页面渲染分辨率）。
+// CropImage crops by normalized bbox [x1,y1,x2,y2] (0..1) and applies angle rotation,
+// without resize/padding, for exporting image assets (preserving the page render resolution).
 func CropImage(img image.Image, bbox [4]float64, angle int) image.Image {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -82,7 +83,7 @@ func CropImage(img image.Image, bbox [4]float64, angle int) image.Image {
 	return rotateByAngle(crop, angle)
 }
 
-// cropRect 把归一化 bbox 换算成像素矩形（越界裁剪、坐标截断与 PIL 一致）。
+// cropRect converts a normalized bbox into a pixel rectangle (out-of-bounds clipping and coordinate truncation match PIL).
 func cropRect(bbox [4]float64, w, h int) (x1, y1, x2, y2 int) {
 	x1 = clampInt(int(bbox[0]*float64(w)), 0, w)
 	y1 = clampInt(int(bbox[1]*float64(h)), 0, h)
@@ -97,8 +98,9 @@ func cropRect(bbox [4]float64, w, h int) (x1, y1, x2, y2 int) {
 	return x1, y1, x2, y2
 }
 
-// ResizeByNeed 对应 MinerUClient.resize_by_need：先按最大长短边比补白边，
-// 再把过小的短边等比放大（双三次）。
+// ResizeByNeed corresponds to MinerUClient.resize_by_need: first pad white margins per the
+// maximum long-to-short edge ratio, then scale up an overly small short edge proportionally
+// (bicubic).
 func ResizeByNeed(img image.Image, minEdge int, maxRatio float64) image.Image {
 	if minEdge <= 0 {
 		minEdge = DefaultMinImageEdge
@@ -136,8 +138,8 @@ func ResizeByNeed(img image.Image, minEdge int, maxRatio float64) image.Image {
 	return img
 }
 
-// rotateByAngle 按 PIL Image.rotate(angle, expand=True) 的语义旋转：
-// 正角度为逆时针，仅处理 90/180/270。
+// rotateByAngle rotates with the semantics of PIL Image.rotate(angle, expand=True):
+// positive angles are counterclockwise; only 90/180/270 are handled.
 func rotateByAngle(img image.Image, angle int) image.Image {
 	switch angle {
 	case 90:

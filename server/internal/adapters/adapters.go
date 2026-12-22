@@ -1,4 +1,4 @@
-// Package adapters 提供跨内部包的接线胶水（避免 cmd 重复定义）。
+// Package adapters provides wiring glue across internal packages (avoiding duplicate definitions in cmd).
 package adapters
 
 import (
@@ -12,7 +12,7 @@ import (
 	"mineru/server/internal/pipeline"
 )
 
-// InferOptions 从配置构造推理后端参数。
+// InferOptions builds inference backend options from config.
 func InferOptions(cfg config.Config) infer.Options {
 	return infer.Options{
 		ModelPath:     cfg.Model.Path,
@@ -34,8 +34,8 @@ func InferOptions(cfg config.Config) infer.Options {
 	}
 }
 
-// InferConcurrency 是 pipeline 的在途识别数：与后端合批槽位对齐——
-// 少了凑不满一批，多了只是排在信号量上等待。
+// InferConcurrency is the pipeline's number of in-flight recognitions: aligned with the
+// backend's batch slots — fewer cannot fill a batch, more only queues on the semaphore.
 func InferConcurrency(cfg config.Config) int {
 	n := cfg.Inference.Concurrency
 	if n < 1 {
@@ -47,7 +47,7 @@ func InferConcurrency(cfg config.Config) int {
 	return n
 }
 
-// PDFOptions 从配置构造 PDFium WASM 池参数。
+// PDFOptions builds PDFium WASM pool options from config.
 func PDFOptions(cfg config.Config) pdf.Options {
 	return pdf.Options{
 		InstanceTimeout: cfg.Inference.PDFInstanceTimeout,
@@ -57,7 +57,7 @@ func PDFOptions(cfg config.Config) pdf.Options {
 	}
 }
 
-// PDFRenderer 把 pdf.Renderer 适配到 pipeline.Renderer。
+// PDFRenderer adapts pdf.Renderer to pipeline.Renderer.
 type PDFRenderer struct{ R pdf.Renderer }
 
 type pdfDocAdapter struct{ d pdf.Doc }
@@ -81,7 +81,7 @@ func (r PDFRenderer) Open(ctx context.Context, data []byte) (pipeline.Doc, error
 
 func (r PDFRenderer) Close() error { return r.R.Close() }
 
-// PipelineDeps 从配置组装 pipeline 依赖的公共字段。
+// PipelineDeps assembles the common fields of pipeline dependencies from config.
 func PipelineDeps(cfg config.Config, renderer pipeline.Renderer, backend infer.InferenceBackend, jm *jobs.Manager) pipeline.Deps {
 	return pipeline.Deps{
 		Renderer:          renderer,

@@ -1,8 +1,8 @@
-# MinerU2.5 文档解析服务 compose（CPU / CUDA 两个 profile）
-# 用法（在 server/deploy/docker/ 目录）:
+# MinerU2.5 document parsing service compose (CPU / CUDA profiles)
+# Usage (from the server/deploy/docker/ directory):
 #   docker compose --profile cpu up --build
 #   docker compose --profile cuda up --build
-# 模型目录默认 ../../../model（即 mineruAll/model），可用 MINERU_MODEL_DIR 覆盖。
+# Model directory defaults to ../../../model (i.e. mineruAll/model); override with MINERU_MODEL_DIR.
 
 services:
   api-cpu:
